@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#E612161D"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="LOKDIN"
+        android:textColor="#F3F4F6"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_prev"
+        android:layout_width="42dp"
+        android:layout_height="40dp"
+        android:background="#00000000"
+        android:text="⏮"
+        android:textColor="#F3F4F6"
+        android:textSize="16sp" />
+
+    <Button
+        android:id="@+id/widget_btn_play"
+        android:layout_width="46dp"
+        android:layout_height="40dp"
+        android:background="#00000000"
+        android:text="⏯"
+        android:textColor="#22C55E"
+        android:textSize="18sp" />
+
+    <Button
+        android:id="@+id/widget_btn_next"
+        android:layout_width="42dp"
+        android:layout_height="40dp"
+        android:background="#00000000"
+        android:text="⏭"
+        android:textColor="#F3F4F6"
+        android:textSize="16sp" />
+</LinearLayout>

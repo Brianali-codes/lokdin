@@ -1,4 +1,4 @@
-// app/(tabs)/index.tsx
+// src/app/index.tsx
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
@@ -8,50 +8,70 @@ import {
   Text,
   View,
 } from 'react-native';
-import { audioEngine } from '../../src/audio/engine';
-import {
-  AudioInfoTelemetry,
-  PlaybackState,
-  Track,
-} from '../../src/audio/engineContract';
-import { MOCK_TRACKS } from '../../src/audio/mockLibrary';
+import { audioEngine } from '../audio/engine';
+import type {
+  AudioInfoSnapshot,
+  PlaybackSnapshot,
+  ScannedTrack,
+} from '../audio/engineContract';
+import { MOCK_TRACKS } from '../audio/mockLibrary';
 import {
   RotaryKnob,
   SpectrumVisualizer,
   VerticalFader,
-} from '../../src/components/DspControls';
+} from '../components/DspControls';
+import { useLokdinApp } from '../context/LokdinAppContext';
 import {
   DEFAULT_UI_MODULES,
   THEMES,
   ThemeId,
   UiModuleConfig,
   ZEN_UI_MODULES,
-} from '../../src/theme/themes';
+} from '../theme/themes';
 
-const GRAPHIC_FREQS = ['31', '62', '125', '250', '500', '1K', '2K', '4K', '8K', '16K'];
+const GRAPHIC_LABELS = ['31', '62', '125', '250', '500', '1K', '2K', '4K', '8K', '16K'];
+const GRAPHIC_FREQS_HZ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
 function formatTime(ms: number): string {
-  const totalSec = Math.floor(ms / 1000);
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
+  return {
+    id: m.uri,
+    uri: m.uri,
+    path: m.uri.replace(/^file:\/\//, ''),
+    folderPath: '',
+    title: m.title,
+    artist: m.artist,
+    album: m.album,
+    albumArtist: m.artist,
+    trackNumber: 1,
+    durationMs: m.durationMs,
+    mimeType: m.format,
+    isCueTrack: false,
+  };
+}
+
 export default function LokdinMainScreen() {
-  const [themeId, setThemeId] = useState<ThemeId>('obsidian');
+  const { themeId, setThemeId, theme, currentTrack, setCurrentTrack } = useLokdinApp();
+
   const [isProUnlocked, setIsProUnlocked] = useState(false);
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [uiModules, setUiModules] = useState<UiModuleConfig>(DEFAULT_UI_MODULES);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // Playback & Telemetry
-  const [playback, setPlayback] = useState<PlaybackState>({
+  const [playback, setPlayback] = useState<PlaybackSnapshot>({
     isPlaying: false,
-    currentTrack: null,
     positionMs: 0,
     durationMs: 0,
+    currentIndex: 0,
   });
-  const [audioInfo, setAudioInfo] = useState<AudioInfoTelemetry | null>(null);
+  const [audioInfo, setAudioInfo] = useState<AudioInfoSnapshot | null>(null);
 
   // DSP Rack State
   const [eqMode, setEqMode] = useState<'graphic' | 'parametric'>('graphic');
@@ -59,76 +79,114 @@ export default function LokdinMainScreen() {
   const [toneEnabled, setToneEnabled] = useState(true);
   const [limiterEnabled, setLimiterEnabled] = useState(true);
   const [preampDb, setPreampDb] = useState(0.0);
-  const [bassPct, setBassPct] = useState(72);
-  const [treblePct, setTreblePct] = useState(45);
+  const [bassPct, setBassPct] = useState(50);
+  const [treblePct, setTreblePct] = useState(50);
   const [graphicBands, setGraphicBands] = useState<number[]>([
-    4.5, 4.0, 2.0, 0.0, -1.5, -1.0, 0.5, 2.0, 3.0, 2.5,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   ]);
   const [paramBands, setParamBands] = useState([
-    { id: '1', label: 'Band 1', channel: 'L+R', gain: 6.0, freq: 100, q: 1.05, color: '#5A1E1E' },
-    { id: '2', label: 'Band 2', channel: 'L+R', gain: 3.5, freq: 3200, q: 1.8, color: '#1C4426' },
+    { id: '1', label: 'Band 1', channel: 'L+R', gain: 3.0, freq: 100, q: 1.05, color: '#5A1E1E' },
+    { id: '2', label: 'Band 2', channel: 'L+R', gain: 2.0, freq: 3200, q: 1.8, color: '#1C4426' },
   ]);
-
-  const theme = useMemo(() => THEMES[themeId], [themeId]);
-
-  useEffect(() => {
-    (async () => {
-      await audioEngine.loadTrack(MOCK_TRACKS[0]);
-      await syncState();
-    })();
-  }, []);
-
-  useEffect(() => {
-    const id = setInterval(syncState, 250);
-    return () => clearInterval(id);
-  }, []);
 
   const syncState = useCallback(async () => {
     const [pb, info] = await Promise.all([
-      audioEngine.getPlaybackState(),
+      audioEngine.getPlaybackSnapshot(),
       audioEngine.getAudioInfo(),
     ]);
     setPlayback(pb);
     setAudioInfo(info);
   }, []);
 
+  // Load initial track if none selected from Library yet
+  useEffect(() => {
+    if (!currentTrack && MOCK_TRACKS[0]) {
+      const initial = mockToScannedTrack(MOCK_TRACKS[0]);
+      setCurrentTrack(initial);
+      audioEngine.loadTrack(initial.uri).then(syncState);
+    } else {
+      syncState();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(syncState, 250);
+    return () => clearInterval(id);
+  }, [syncState]);
+
   const handleSelectTheme = useCallback(
     (nextId: ThemeId) => {
       const target = THEMES[nextId];
       if (target.isPro && !isProUnlocked) {
-        setStatusBanner(`"${target.name}" is a Lock-In Pro skin (one-time unlock). Tap PRO above to preview!`);
+        setStatusBanner(
+          `"${target.name}" is a Lock-In Pro skin (one-time unlock). Tap FREE above to preview!`
+        );
         return;
       }
       setThemeId(nextId);
       setStatusBanner(null);
-      if (nextId === 'zen') {
-        setUiModules(ZEN_UI_MODULES);
-      } else {
-        setUiModules(DEFAULT_UI_MODULES);
-      }
+      setUiModules(nextId === 'zen' ? ZEN_UI_MODULES : DEFAULT_UI_MODULES);
     },
-    [isProUnlocked]
+    [isProUnlocked, setThemeId]
   );
 
   const handleToggleModule = useCallback((key: keyof UiModuleConfig) => {
     setUiModules((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const handleBandChange = useCallback((index: number, nextDb: number) => {
-    setGraphicBands((prev) => {
-      const copy = [...prev];
-      copy[index] = nextDb;
-      return copy;
-    });
+  const handlePreampChange = useCallback((nextDb: number) => {
+    setPreampDb(nextDb);
+    audioEngine.setPreampDb(nextDb);
   }, []);
 
-  const handleSelectTrack = useCallback(
-    async (track: Track) => {
-      await audioEngine.loadTrack(track);
+  const handleBandChange = useCallback(
+    (index: number, nextDb: number) => {
+      setGraphicBands((prev) => {
+        const copy = [...prev];
+        copy[index] = nextDb;
+        return copy;
+      });
+      audioEngine.updateBand({
+        index,
+        type: 'peaking',
+        freqHz: GRAPHIC_FREQS_HZ[index],
+        gainDb: nextDb,
+        q: 1.4,
+        enabled: eqEnabled,
+        channel: 'lr',
+      });
+    },
+    [eqEnabled]
+  );
+
+  const handleBassChange = useCallback(
+    (pct: number) => {
+      setBassPct(pct);
+      const gainDb = ((pct - 50) / 50) * 12;
+      audioEngine.setToneBass({ freqHz: 90, gainDb, q: 0.7, enabled: toneEnabled });
+    },
+    [toneEnabled]
+  );
+
+  const handleTrebleChange = useCallback(
+    (pct: number) => {
+      setTreblePct(pct);
+      const gainDb = ((pct - 50) / 50) * 12;
+      audioEngine.setToneTreble({ freqHz: 8500, gainDb, q: 0.7, enabled: toneEnabled });
+    },
+    [toneEnabled]
+  );
+
+  const handleSelectMockTrack = useCallback(
+    async (mock: (typeof MOCK_TRACKS)[number]) => {
+      const track = mockToScannedTrack(mock);
+      setCurrentTrack(track);
+      await audioEngine.loadTrack(track.uri);
       await audioEngine.play();
       await syncState();
     },
-    [syncState]
+    [setCurrentTrack, syncState]
   );
 
   const handleTogglePlay = useCallback(async () => {
@@ -137,8 +195,9 @@ export default function LokdinMainScreen() {
     await syncState();
   }, [playback.isPlaying, syncState]);
 
+  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
   const progressPct =
-    playback.durationMs > 0 ? Math.min(100, (playback.positionMs / playback.durationMs) * 100) : 0;
+    activeDurationMs > 0 ? Math.min(100, (playback.positionMs / activeDurationMs) * 100) : 0;
 
   const cardStyle = useMemo(
     () => ({
@@ -207,7 +266,9 @@ export default function LokdinMainScreen() {
         {/* Modular Theme & UI Customizer Drawer */}
         {showCustomizer && (
           <View style={[styles.card, cardStyle]}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>PLAYER SKINS (ONE-TIME PRO UNLOCK)</Text>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+              PLAYER SKINS (ONE-TIME PRO UNLOCK)
+            </Text>
             <View style={styles.chipRow}>
               {(Object.keys(THEMES) as ThemeId[]).map((id) => {
                 const t = THEMES[id];
@@ -242,7 +303,7 @@ export default function LokdinMainScreen() {
                   ['showAudioInfo', 'Audio Info'],
                   ['showEqRack', 'EQ Rack'],
                   ['showToneKnobs', 'Bass/Treble Knobs'],
-                  ['showLibrary', 'Library'],
+                  ['showLibrary', 'Quick Tracks'],
                 ] as [keyof UiModuleConfig, string][]
               ).map(([key, label]) => (
                 <Pressable
@@ -266,7 +327,7 @@ export default function LokdinMainScreen() {
           </View>
         )}
 
-        {/* Core Now Playing Card (Always Visible) */}
+        {/* Core Now Playing Card */}
         <View style={[styles.card, cardStyle]}>
           <View style={styles.nowPlayingRow}>
             <View
@@ -282,13 +343,13 @@ export default function LokdinMainScreen() {
               <View style={[styles.albumHole, { backgroundColor: theme.bg, borderColor: theme.border }]} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]}>
-                {playback.currentTrack?.title ?? 'No Track'}
+              <Text style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]} numberOfLines={1}>
+                {currentTrack?.title ?? 'No Track'}
               </Text>
-              <Text style={[styles.trackMeta, { color: theme.textMuted, fontFamily: theme.fontFamily }]}>
-                {playback.currentTrack
-                  ? `${playback.currentTrack.artist} • ${playback.currentTrack.format}`
-                  : 'Select a track'}
+              <Text style={[styles.trackMeta, { color: theme.textMuted, fontFamily: theme.fontFamily }]} numberOfLines={1}>
+                {currentTrack
+                  ? `${currentTrack.artist} • ${currentTrack.album}`
+                  : 'Select a track from Library'}
               </Text>
             </View>
           </View>
@@ -303,7 +364,7 @@ export default function LokdinMainScreen() {
           </View>
           <View style={styles.rowBetween}>
             <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(playback.positionMs)}</Text>
-            <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(playback.durationMs)}</Text>
+            <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(activeDurationMs)}</Text>
           </View>
 
           {/* Transport */}
@@ -321,7 +382,7 @@ export default function LokdinMainScreen() {
               <Text style={styles.playBtnText}>{playback.isPlaying ? 'PAUSE' : 'PLAY'}</Text>
             </Pressable>
             <Pressable
-              onPress={() => audioEngine.seekTo(Math.min(playback.durationMs, playback.positionMs + 10000))}
+              onPress={() => audioEngine.seekTo(Math.min(activeDurationMs, playback.positionMs + 10000))}
               style={[styles.ctrlBtn, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
             >
               <Text style={[styles.ctrlText, { color: theme.text }]}>+10s</Text>
@@ -334,7 +395,7 @@ export default function LokdinMainScreen() {
           <View style={[styles.card, cardStyle]}>
             <View style={styles.rowBetween}>
               <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                DVC • {eqEnabled ? 'EQ' : 'FLAT'} • {limiterEnabled ? 'LMT' : 'NO-LMT'}
+                {audioInfo.audioApi.toUpperCase()} • {eqEnabled ? 'EQ' : 'FLAT'} • {limiterEnabled ? 'LMT' : 'NO-LMT'}
               </Text>
               <Text style={[styles.mono, { color: audioInfo.isResampled ? theme.accentSecondary : theme.accent }]}>
                 {audioInfo.isResampled ? 'RESAMPLED' : 'BIT-PERFECT'} ({audioInfo.outputSampleRateHz / 1000} kHz)
@@ -347,7 +408,7 @@ export default function LokdinMainScreen() {
           </View>
         )}
 
-        {/* Poweramp-Style EQ Rack (Graphic + Parametric) */}
+        {/* Poweramp-Style EQ Rack */}
         {uiModules.showEqRack && (
           <View style={[styles.card, cardStyle]}>
             <View style={styles.rowBetween}>
@@ -393,9 +454,9 @@ export default function LokdinMainScreen() {
                   maxDb={24}
                   accentColor={theme.accentSecondary}
                   theme={theme}
-                  onChange={setPreampDb}
+                  onChange={handlePreampChange}
                 />
-                {GRAPHIC_FREQS.map((freq, idx) => (
+                {GRAPHIC_LABELS.map((freq, idx) => (
                   <VerticalFader
                     key={freq}
                     label={freq}
@@ -427,11 +488,20 @@ export default function LokdinMainScreen() {
                       valueDb={band.gain}
                       accentColor="#FBBF24"
                       theme={THEMES.obsidian}
-                      onChange={(nextGain) =>
+                      onChange={(nextGain) => {
                         setParamBands((prev) =>
                           prev.map((b, idx) => (idx === i ? { ...b, gain: nextGain } : b))
-                        )
-                      }
+                        );
+                        audioEngine.updateBand({
+                          index: i,
+                          type: 'peaking',
+                          freqHz: band.freq,
+                          gainDb: nextGain,
+                          q: band.q,
+                          enabled: eqEnabled,
+                          channel: 'lr',
+                        });
+                      }}
                     />
                   </View>
                 ))}
@@ -440,27 +510,58 @@ export default function LokdinMainScreen() {
 
             {/* Equ / Tone / Limit Strip */}
             <View style={styles.dspToggleRow}>
-              {[
-                { label: 'Equ', val: eqEnabled, set: setEqEnabled },
-                { label: 'Tone', val: toneEnabled, set: setToneEnabled },
-                { label: 'Limit', val: limiterEnabled, set: setLimiterEnabled },
-              ].map((t) => (
-                <Pressable
-                  key={t.label}
-                  onPress={() => t.set((v) => !v)}
-                  style={[
-                    styles.dspToggleBtn,
-                    {
-                      backgroundColor: t.val ? theme.accent : theme.surfaceAlt,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.dspToggleText, { color: t.val ? '#051B11' : theme.text }]}>
-                    {t.label}
-                  </Text>
-                </Pressable>
-              ))}
+              <Pressable
+                onPress={() => {
+                  const next = !eqEnabled;
+                  setEqEnabled(next);
+                  graphicBands.forEach((gainDb, idx) =>
+                    audioEngine.updateBand({
+                      index: idx,
+                      type: 'peaking',
+                      freqHz: GRAPHIC_FREQS_HZ[idx],
+                      gainDb,
+                      q: 1.4,
+                      enabled: next,
+                      channel: 'lr',
+                    })
+                  );
+                }}
+                style={[
+                  styles.dspToggleBtn,
+                  { backgroundColor: eqEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.dspToggleText, { color: eqEnabled ? '#051B11' : theme.text }]}>Equ</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const next = !toneEnabled;
+                  setToneEnabled(next);
+                  audioEngine.setToneBass({ freqHz: 90, gainDb: ((bassPct - 50) / 50) * 12, q: 0.7, enabled: next });
+                  audioEngine.setToneTreble({ freqHz: 8500, gainDb: ((treblePct - 50) / 50) * 12, q: 0.7, enabled: next });
+                }}
+                style={[
+                  styles.dspToggleBtn,
+                  { backgroundColor: toneEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.dspToggleText, { color: toneEnabled ? '#051B11' : theme.text }]}>Tone</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const next = !limiterEnabled;
+                  setLimiterEnabled(next);
+                  audioEngine.setLimiterEnabled(next);
+                }}
+                style={[
+                  styles.dspToggleBtn,
+                  { backgroundColor: limiterEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.dspToggleText, { color: limiterEnabled ? '#051B11' : theme.text }]}>Limit</Text>
+              </Pressable>
             </View>
           </View>
         )}
@@ -475,29 +576,29 @@ export default function LokdinMainScreen() {
                 value={bassPct}
                 color={theme.accentSecondary}
                 theme={theme}
-                onChange={setBassPct}
+                onChange={handleBassChange}
               />
               <RotaryKnob
                 label="TREBLE"
                 value={treblePct}
                 color={theme.accent}
                 theme={theme}
-                onChange={setTreblePct}
+                onChange={handleTrebleChange}
               />
             </View>
           </View>
         )}
 
-        {/* Library */}
+        {/* Quick Demo Tracks */}
         {uiModules.showLibrary && (
           <View style={[styles.card, cardStyle]}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>LOCAL LIBRARY</Text>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>QUICK DEMO TRACKS</Text>
             {MOCK_TRACKS.map((track) => {
-              const active = playback.currentTrack?.uri === track.uri;
+              const active = currentTrack?.uri === track.uri;
               return (
                 <Pressable
                   key={track.uri}
-                  onPress={() => handleSelectTrack(track)}
+                  onPress={() => handleSelectMockTrack(track)}
                   style={[
                     styles.trackRow,
                     active && { backgroundColor: theme.surfaceAlt, borderColor: theme.accent, borderWidth: 1 },

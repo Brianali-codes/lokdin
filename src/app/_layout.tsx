@@ -1,18 +1,71 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { Tabs } from 'expo-router';
+import { Text } from 'react-native';
+import { LokdinAppProvider, useLokdinApp } from '../context/LokdinAppContext';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+function TabGlyph({ symbol, color }: { symbol: string; color: string }) {
+  return <Text style={{ color, fontSize: 18, fontWeight: '700' }}>{symbol}</Text>;
+}
 
-SplashScreen.preventAutoHideAsync();
+function LokdinTabs() {
+  const { theme } = useLokdinApp();
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
+    <Tabs
+      screenOptions={{
+        headerShown: false,
+        tabBarActiveTintColor: theme.accent,
+        tabBarInactiveTintColor: theme.textMuted,
+        tabBarStyle: {
+          backgroundColor: theme.surface,
+          borderTopColor: theme.border,
+          borderTopWidth: theme.borderWidth,
+          height: 62,
+          paddingBottom: 8,
+          paddingTop: 6,
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '700',
+          fontFamily: theme.fontFamily,
+        },
+      }}
+    >
+      <Tabs.Screen
+        name="index"
+        options={{
+          title: 'Player',
+          tabBarIcon: ({ color }) => <TabGlyph symbol="♪" color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="library"
+        options={{
+          title: 'Library',
+          tabBarIcon: ({ color }) => <TabGlyph symbol="▤" color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="dsp"
+        options={{
+          title: 'DSP',
+          tabBarIcon: ({ color }) => <TabGlyph symbol="≡" color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="lyrics"
+        options={{
+          title: 'Lyrics',
+          tabBarIcon: ({ color }) => <TabGlyph symbol="¶" color={color} />,
+        }}
+      />
+    </Tabs>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <LokdinAppProvider>
+      <LokdinTabs />
+    </LokdinAppProvider>
   );
 }

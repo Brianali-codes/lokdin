@@ -1,6 +1,11 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 namespace lokdin {
 
@@ -9,7 +14,8 @@ enum class FilterType : int32_t {
     LowShelf = 1,
     HighShelf = 2,
     LowPass = 3,
-    HighPass = 4
+    HighPass = 4,
+    BandPass = 5
 };
 
 enum class ChannelMode : int32_t {
@@ -19,15 +25,23 @@ enum class ChannelMode : int32_t {
 };
 
 struct BiquadCoeffs {
-    double b0 = 1.0, b1 = 0.0, b2 = 0.0;
-    double a1 = 0.0, a2 = 0.0;
+    double b0 = 1.0;
+    double b1 = 0.0;
+    double b2 = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
     bool enabled = false;
     ChannelMode channel = ChannelMode::LR;
 };
 
 struct BiquadState {
-    double z1 = 0.0, z2 = 0.0;
-    void reset() noexcept { z1 = 0.0; z2 = 0.0; }
+    double z1 = 0.0;
+    double z2 = 0.0;
+
+    void reset() noexcept {
+        z1 = 0.0;
+        z2 = 0.0;
+    }
 };
 
 inline BiquadCoeffs computeBiquad(
@@ -42,18 +56,26 @@ inline BiquadCoeffs computeBiquad(
     BiquadCoeffs c;
     c.enabled = enabled;
     c.channel = channel;
-    if (!enabled || sampleRate <= 0.0 || freqHz <= 0.0) return c;
 
-    const double A = std::pow(10.0, gainDb / 40.0);
-    const double w0 = 2.0 * M_PI * freqHz / sampleRate;
+    if (!enabled || sampleRate <= 0.0) {
+        return c;
+    }
+
+    const double safeFreq = std::max(10.0, std::min(freqHz, sampleRate * 0.48));
+    const double safeQ = std::max(0.1, std::min(q, 24.0));
+    const double safeGain = std::max(-24.0, std::min(gainDb, 24.0));
+
+    const double w0 = 2.0 * M_PI * safeFreq / sampleRate;
     const double cosW0 = std::cos(w0);
     const double sinW0 = std::sin(w0);
-    const double alpha = sinW0 / (2.0 * std::max(0.05, q));
+    const double alpha = sinW0 / (2.0 * safeQ);
+    const double A = std::pow(10.0, safeGain / 40.0);
 
-    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0;
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+    double a0 = 1.0, a1 = 0.0, a2 = 0.0;
 
     switch (type) {
-        case FilterType::Peaking:
+        case FilterType::Peaking: {
             b0 = 1.0 + alpha * A;
             b1 = -2.0 * cosW0;
             b2 = 1.0 - alpha * A;
@@ -61,27 +83,28 @@ inline BiquadCoeffs computeBiquad(
             a1 = -2.0 * cosW0;
             a2 = 1.0 - alpha / A;
             break;
+        }
         case FilterType::LowShelf: {
-            const double sq = 2.0 * std::sqrt(A) * alpha;
-            b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + sq);
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+            b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha);
             b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0);
-            b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - sq);
-            a0 = (A + 1.0) + (A - 1.0) * cosW0 + sq;
+            b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha);
+            a0 = (A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha;
             a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0);
-            a2 = (A + 1.0) + (A - 1.0) * cosW0 - sq;
+            a2 = (A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha;
             break;
         }
         case FilterType::HighShelf: {
-            const double sq = 2.0 * std::sqrt(A) * alpha;
-            b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + sq);
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+            b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha);
             b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
-            b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - sq);
-            a0 = (A + 1.0) - (A - 1.0) * cosW0 + sq;
+            b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha);
+            a0 = (A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha;
             a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
-            a2 = (A + 1.0) - (A - 1.0) * cosW0 - sq;
+            a2 = (A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha;
             break;
         }
-        case FilterType::LowPass:
+        case FilterType::LowPass: {
             b0 = (1.0 - cosW0) * 0.5;
             b1 = 1.0 - cosW0;
             b2 = (1.0 - cosW0) * 0.5;
@@ -89,7 +112,8 @@ inline BiquadCoeffs computeBiquad(
             a1 = -2.0 * cosW0;
             a2 = 1.0 - alpha;
             break;
-        case FilterType::HighPass:
+        }
+        case FilterType::HighPass: {
             b0 = (1.0 + cosW0) * 0.5;
             b1 = -(1.0 + cosW0);
             b2 = (1.0 + cosW0) * 0.5;
@@ -97,21 +121,34 @@ inline BiquadCoeffs computeBiquad(
             a1 = -2.0 * cosW0;
             a2 = 1.0 - alpha;
             break;
+        }
+        case FilterType::BandPass: {
+            b0 = alpha;
+            b1 = 0.0;
+            b2 = -alpha;
+            a0 = 1.0 + alpha;
+            a1 = -2.0 * cosW0;
+            a2 = 1.0 - alpha;
+            break;
+        }
     }
 
-    c.b0 = b0 / a0;
-    c.b1 = b1 / a0;
-    c.b2 = b2 / a0;
-    c.a1 = a1 / a0;
-    c.a2 = a2 / a0;
+    if (std::abs(a0) > 1e-12) {
+        c.b0 = b0 / a0;
+        c.b1 = b1 / a0;
+        c.b2 = b2 / a0;
+        c.a1 = a1 / a0;
+        c.a2 = a2 / a0;
+    }
     return c;
 }
 
-inline double processBiquad(double x, const BiquadCoeffs& c, BiquadState& s) noexcept {
-    const double y = c.b0 * x + s.z1;
-    s.z1 = c.b1 * x - c.a1 * y + s.z2;
-    s.z2 = c.b2 * x - c.a2 * y;
-    return y;
+inline double processBiquad(double in, const BiquadCoeffs& c, BiquadState& s) noexcept {
+    // Direct Form II Transposed in 64-bit precision
+    const double out = c.b0 * in + s.z1;
+    s.z1 = c.b1 * in - c.a1 * out + s.z2;
+    s.z2 = c.b2 * in - c.a2 * out;
+    return out;
 }
 
 } // namespace lokdin
