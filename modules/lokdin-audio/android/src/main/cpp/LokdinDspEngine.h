@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include "BiquadFilter.h"
+#include "PcmRingBuffer.h"
 
 namespace lokdin {
 
@@ -19,11 +20,18 @@ public:
     bool start(int32_t requestedSampleRate = 0);
     void stop();
 
-    // Lock-free parameter updates from JNI/Kotlin thread
     void setPreampDb(float db) noexcept;
     void setLimiterEnabled(bool enabled) noexcept;
     void setTestToneEnabled(bool enabled) noexcept;
     void updateBand(int32_t index, FilterType type, double freqHz, double gainDb, double q, bool enabled, ChannelMode channel) noexcept;
+
+    void pushPcm(const float* samples, int32_t numSamples) noexcept {
+        ringBuffer_.write(samples, static_cast<size_t>(numSamples));
+    }
+
+    void clearBuffer() noexcept {
+        ringBuffer_.clear();
+    }
 
     int32_t getNegotiatedSampleRate() const noexcept { return sampleRate_.load(std::memory_order_relaxed); }
 
@@ -40,13 +48,12 @@ private:
     std::atomic<bool> limiterEnabled_{true};
     std::atomic<bool> testToneEnabled_{false};
 
-    // Double-buffered filter banks for lock-free UI -> Audio thread swaps
     FilterBank banks_[2];
     std::atomic<int32_t> activeBank_{0};
 
-    // Audio-thread-only biquad delay states (L and R)
     std::array<BiquadState, kMaxBands> stateL_{};
     std::array<BiquadState, kMaxBands> stateR_{};
+    PcmRingBuffer ringBuffer_{};
     double testPhase_ = 0.0;
 };
 

@@ -1,7 +1,7 @@
 name: Build Android Dev APK
 
 on:
-  workflow_dispatch: # Manual trigger from GitHub Actions tab
+  workflow_dispatch:
   push:
     branches: [main, master]
     paths:
@@ -36,9 +36,9 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: 17
 
-      - name: Setup Android SDK & CMake 3.22.1
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install CMake & NDK

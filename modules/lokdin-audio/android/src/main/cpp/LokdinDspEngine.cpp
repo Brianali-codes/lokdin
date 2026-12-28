@@ -1,9 +1,12 @@
 #include "LokdinDspEngine.h"
+#include <algorithm>
 #include <cmath>
 
 namespace lokdin {
 
 bool LokdinDspEngine::start(int32_t requestedSampleRate) {
+    stop();
+
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
@@ -81,23 +84,26 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     const bool tone = testToneEnabled_.load(std::memory_order_relaxed);
     const int32_t sr = sampleRate_.load(std::memory_order_relaxed);
     const FilterBank& bank = banks_[activeBank_.load(std::memory_order_acquire)];
-
     const double phaseInc = 2.0 * M_PI * 440.0 / static_cast<double>(sr);
 
     for (int32_t i = 0; i < numFrames; ++i) {
-        // TODO: Pull decoded PCM from lock-free ring buffer (Media3 AudioProcessor)
-        double sampleL = tone ? 0.25 * std::sin(testPhase_) : 0.0;
-        double sampleR = sampleL;
+        float stereoFrame[2] = {0.0f, 0.0f};
+        double sampleL = 0.0;
+        double sampleR = 0.0;
+
         if (tone) {
+            sampleL = 0.25 * std::sin(testPhase_);
+            sampleR = sampleL;
             testPhase_ += phaseInc;
             if (testPhase_ >= 2.0 * M_PI) testPhase_ -= 2.0 * M_PI;
+        } else if (ringBuffer_.read(stereoFrame, 2) == 2) {
+            sampleL = static_cast<double>(stereoFrame[0]);
+            sampleR = static_cast<double>(stereoFrame[1]);
         }
 
-        // Preamp
         sampleL *= preamp;
         sampleR *= preamp;
 
-        // 64-bit Parametric EQ cascade
         for (int32_t b = 0; b < bank.activeCount; ++b) {
             const auto& c = bank.bands[b];
             if (!c.enabled) continue;
@@ -109,7 +115,6 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             }
         }
 
-        // Soft peak limiter to prevent harsh digital clipping
         if (useLimiter) {
             sampleL = std::tanh(sampleL);
             sampleR = std::tanh(sampleR);

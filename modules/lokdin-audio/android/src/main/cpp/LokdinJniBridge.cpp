@@ -51,4 +51,19 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativeGetSampleRate(JNIEnv*, jobject) {
     return gEngine.getNegotiatedSampleRate();
 }
 
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativePushPcm(JNIEnv* env, jobject, jfloatArray pcm, jint length) {
+    if (length <= 0) return;
+    jfloat* samples = env->GetFloatArrayElements(pcm, nullptr);
+    if (samples != nullptr) {
+        gEngine.pushPcm(samples, length);
+        env->ReleaseFloatArrayElements(pcm, samples, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeClearBuffer(JNIEnv*, jobject) {
+    gEngine.clearBuffer();
+}
+
 } // extern "C"

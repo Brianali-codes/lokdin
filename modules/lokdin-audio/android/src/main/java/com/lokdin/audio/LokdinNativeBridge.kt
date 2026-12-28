@@ -20,4 +20,6 @@ object LokdinNativeBridge {
         channel: Int
     )
     external fun nativeGetSampleRate(): Int
+    external fun nativePushPcm(pcm: FloatArray, length: Int)
+    external fun nativeClearBuffer()
 }
