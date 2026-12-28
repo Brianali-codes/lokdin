@@ -28,6 +28,14 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
 
+    private fun loadAutoTracks(): List> {
+        return try {
+            LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     private val libraryCallback = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
@@ -72,14 +80,11 @@ class LokdinPlaybackService : MediaLibraryService() {
             }
 
             if (parentId == "lokdin_all_songs") {
-                val scanned: List> = try {
-                    LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
-                } catch (_: Exception) {
-                    emptyList()
-                }
+                val scanned = loadAutoTracks()
+                val items = ArrayList<MediaItem>()
 
-                val items: List<MediaItem> = scanned.take(200).mapNotNull { t: Map<String, Any?> ->
-                    val uri = t["uri"] as? String ?: return@mapNotNull null
+                for (t in scanned.take(200)) {
+                    val uri = t["uri"] as? String ?: continue
                     val title = (t["title"] as? String).orEmpty().ifBlank { "Unknown Title" }
                     val artist = (t["artist"] as? String).orEmpty()
                     val album = (t["album"] as? String).orEmpty()
@@ -95,12 +100,15 @@ class LokdinPlaybackService : MediaLibraryService() {
                         meta.setArtworkUri(Uri.parse(art))
                     }
 
-                    MediaItem.Builder()
-                        .setMediaId(uri)
-                        .setUri(uri)
-                        .setMediaMetadata(meta.build())
-                        .build()
+                    items.add(
+                        MediaItem.Builder()
+                            .setMediaId(uri)
+                            .setUri(uri)
+                            .setMediaMetadata(meta.build())
+                            .build()
+                    )
                 }
+
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
                 )
@@ -114,10 +122,14 @@ class LokdinPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
-            val resolved: MutableList<MediaItem> = mediaItems.map { item: MediaItem ->
-                if (item.localConfiguration != null) item
-                else item.buildUpon().setUri(item.mediaId).build()
-            }.toMutableList()
+            val resolved = ArrayList<MediaItem>(mediaItems.size)
+            for (item in mediaItems) {
+                if (item.localConfiguration != null) {
+                    resolved.add(item)
+                } else {
+                    resolved.add(item.buildUpon().setUri(item.mediaId).build())
+                }
+            }
             return Futures.immediateFuture(resolved)
         }
     }
