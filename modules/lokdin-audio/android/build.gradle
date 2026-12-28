@@ -1,0 +1,38 @@
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+android {
+  namespace "com.lokdin.audio"
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 26) // Android 8.0+ for AAudio/Oboe
+    targetSdkVersion safeExtGet("targetSdkVersion", 35)
+
+    externalNativeBuild {
+      cmake {
+        cppFlags "-std=c++17 -O3 -ffast-math"
+        arguments "-DANDROID_STL=c++_shared"
+      }
+    }
+  }
+
+  buildFeatures {
+    prefab true
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "src/main/cpp/CMakeLists.txt"
+      version "3.22.1"
+    }
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation "com.google.oboe:oboe:1.9.0"
+  implementation "androidx.media3:media3-exoplayer:1.5.1"
+  implementation "androidx.media3:media3-session:1.5.1"
+  implementation "androidx.media3:media3-common:1.5.1"
+}
