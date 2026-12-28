@@ -11,8 +11,10 @@ import java.io.File
 
 object LokdinLibraryScanner {
 
-    private val ALBUM_ART_URI = Uri.parse("content://media/external/audio/albumart")
-    private val COVER_FILENAMES = listOf("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
+    private val ALBUM_ART_URI: Uri = Uri.parse("content://media/external/audio/albumart")
+    private val COVER_FILENAMES: List<String> = listOf(
+        "cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png"
+    )
 
     fun getMusicFolders(context: Context): List> {
         val folderCounts = linkedMapOf<String, Int>()
@@ -52,7 +54,7 @@ object LokdinLibraryScanner {
         allowedFolders: List<String>,
         minDurationMs: Int
     ): List> {
-        val results = mutableListOf>()
+        val results = ArrayList>()
         val normalizedAllowed = allowedFolders
             .map { it.trimEnd('/', '\\') }
             .filter { it.isNotEmpty() }
@@ -208,7 +210,11 @@ object LokdinLibraryScanner {
         val base = audioFile.nameWithoutExtension
         val candidates = listOf(File(parent, "$base.lrc"), File(parent, "$base.txt"))
         val found = candidates.firstOrNull { it.exists() && it.canRead() } ?: return null
-        return runCatching { found.readText(Charsets.UTF_8) }.getOrNull()
+        return try {
+            found.readText(Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun getEmbeddedArtworkBase64(context: Context, uriString: String): String? {
@@ -225,18 +231,21 @@ object LokdinLibraryScanner {
         } catch (_: Exception) {
             null
         } finally {
-            runCatching { retriever.release() }
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun parsePlaylistStreams(content: String): List> {
-        val streams = mutableListOf>()
+        val streams = ArrayList>()
         val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
         // .pls format
         if (lines.any { it.equals("[playlist]", ignoreCase = true) }) {
-            val files = mutableMapOf<String, String>()
-            val titles = mutableMapOf<String, String>()
+            val files = LinkedHashMap<String, String>()
+            val titles = HashMap<String, String>()
             for (line in lines) {
                 val eq = line.indexOf('=')
                 if (eq <= 0) continue

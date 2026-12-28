@@ -72,11 +72,13 @@ class LokdinPlaybackService : MediaLibraryService() {
             }
 
             if (parentId == "lokdin_all_songs") {
-                val scanned = runCatching {
+                val scanned: List> = try {
                     LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
-                }.getOrDefault(emptyList())
+                } catch (_: Exception) {
+                    emptyList()
+                }
 
-                val items = scanned.take(200).mapNotNull { t ->
+                val items: List<MediaItem> = scanned.take(200).mapNotNull { t: Map<String, Any?> ->
                     val uri = t["uri"] as? String ?: return@mapNotNull null
                     val title = (t["title"] as? String).orEmpty().ifBlank { "Unknown Title" }
                     val artist = (t["artist"] as? String).orEmpty()
@@ -112,7 +114,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
-            val resolved = mediaItems.map { item ->
+            val resolved: MutableList<MediaItem> = mediaItems.map { item: MediaItem ->
                 if (item.localConfiguration != null) item
                 else item.buildUpon().setUri(item.mediaId).build()
             }.toMutableList()
