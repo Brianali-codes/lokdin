@@ -4,7 +4,7 @@ import java.io.File
 
 object LokdinCueParser {
 
-    fun parseCueFile(cueFile: File): List> {
+    fun parseCueFile(cueFile: File): List<Map<String, Any?>> {
         if (!cueFile.exists() || !cueFile.canRead()) return emptyList()
 
         val parentDir = cueFile.parentFile ?: return emptyList()

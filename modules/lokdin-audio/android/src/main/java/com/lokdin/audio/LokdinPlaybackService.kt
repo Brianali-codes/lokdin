@@ -28,7 +28,7 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
 
-    private fun loadAutoTracks(): List> {
+    private fun loadAutoTracks(): List<Map<String, Any?>> {
         return try {
             LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
         } catch (e: Exception) {

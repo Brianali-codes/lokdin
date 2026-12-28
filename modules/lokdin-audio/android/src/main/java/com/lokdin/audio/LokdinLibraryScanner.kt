@@ -16,7 +16,7 @@ object LokdinLibraryScanner {
         "cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png"
     )
 
-    fun getMusicFolders(context: Context): List> {
+    fun getMusicFolders(context: Context): List<Map<String, Any?>> {
         val folderCounts = linkedMapOf<String, Int>()
         val projection = arrayOf(MediaStore.Audio.Media.DATA)
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
@@ -53,8 +53,8 @@ object LokdinLibraryScanner {
         context: Context,
         allowedFolders: List<String>,
         minDurationMs: Int
-    ): List> {
-        val results = ArrayList>()
+    ): List<Map<String, Any?>> {
+        val results = ArrayList<Map<String, Any?>>()
         val normalizedAllowed = allowedFolders
             .map { it.trimEnd('/', '\\') }
             .filter { it.isNotEmpty() }
@@ -238,8 +238,8 @@ object LokdinLibraryScanner {
         }
     }
 
-    fun parsePlaylistStreams(content: String): List> {
-        val streams = ArrayList>()
+    fun parsePlaylistStreams(content: String): List<Map<String, Any?>> {
+        val streams = ArrayList<Map<String, Any?>>()
         val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
         // .pls format
