@@ -53,6 +53,17 @@ JNIEXPORT void JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeSetMutedFade(JNIEnv*, jobject, jboolean muted) {
     gEngine.setMutedFade(muted == JNI_TRUE);
 }
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetFadeRamp(
+    JNIEnv*, jobject, jfloat targetGain, jfloat durationMs, jint curveType
+) {
+    gEngine.setFadeRamp(targetGain, durationMs, curveType);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetSoftwareVolume(JNIEnv*, jobject, jfloat linearGain) {
+    gEngine.setSoftwareVolume(linearGain);
+}
 
 JNIEXPORT void JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeUpdateBand(
@@ -62,9 +73,7 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativeUpdateBand(
     gEngine.updateBand(
         index,
         static_cast<lokdin::FilterType>(type),
-        freqHz,
-        gainDb,
-        q,
+        freqHz, gainDb, q,
         enabled == JNI_TRUE,
         static_cast<lokdin::ChannelMode>(channel)
     );
@@ -106,6 +115,55 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativeSetReverb(
     gEngine.setReverb(enabled == JNI_TRUE, roomSize, damping, wetMix, width);
 }
 
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetSubBassSynth(
+    JNIEnv*, jobject, jfloat drive, jfloat subMix, jfloat cutoffHz
+) {
+    gEngine.setSubBassSynth(drive, subMix, cutoffHz);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetAnalogColor(
+    JNIEnv*, jobject, jfloat tubeDrive, jfloat tapeDrive, jfloat exciterMix
+) {
+    gEngine.setAnalogColor(tubeDrive, tapeDrive, exciterMix);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetMultibandComp(
+    JNIEnv*, jobject,
+    jfloat lowThreshDb, jfloat midThreshDb, jfloat highThreshDb,
+    jfloat ratio, jfloat makeupDb, jfloat mix
+) {
+    gEngine.setMultibandComp(lowThreshDb, midThreshDb, highThreshDb, ratio, makeupDb, mix);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetSpatialFx(
+    JNIEnv*, jobject, jfloat crossfeedAmount, jfloat haasMs, jboolean invertL, jboolean invertR
+) {
+    gEngine.setSpatialFx(crossfeedAmount, haasMs, invertL == JNI_TRUE, invertR == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetLoudness(JNIEnv*, jobject, jfloat amount) {
+    gEngine.setLoudness(amount);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetOutputHygiene(
+    JNIEnv*, jobject, jboolean dcBlocker, jboolean dither
+) {
+    gEngine.setOutputHygiene(dcBlocker == JNI_TRUE, dither == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeSetDspBypass(
+    JNIEnv*, jobject, jboolean bypass, jboolean loudnessMatched
+) {
+    gEngine.setDspBypass(bypass == JNI_TRUE, loudnessMatched == JNI_TRUE);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeGetSampleRate(JNIEnv*, jobject) {
     return gEngine.getNegotiatedSampleRate();
@@ -118,13 +176,10 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativeGetAudioApi(JNIEnv*, jobject) {
 
 JNIEXPORT jfloatArray JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeGetPeakAndOverload(JNIEnv* env, jobject) {
-    float peakL = 0.0f, peakR = 0.0f;
-    bool overloaded = false;
-    gEngine.readPeakTelemetry(peakL, peakR, overloaded);
-
+    float vals[3] = {0.0f, 0.0f, 0.0f};
+    gEngine.getPeakAndOverload(vals);
     jfloatArray arr = env->NewFloatArray(3);
     if (arr != nullptr) {
-        jfloat vals[3] = { peakL, peakR, overloaded ? 1.0f : 0.0f };
         env->SetFloatArrayRegion(arr, 0, 3, vals);
     }
     return arr;
@@ -132,12 +187,11 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativeGetPeakAndOverload(JNIEnv* env, j
 
 JNIEXPORT jfloatArray JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeGetVisualizerSamples(JNIEnv* env, jobject) {
-    float samples[lokdin::kVisualizerSize];
-    gEngine.readVisualizerSamples(samples);
-
+    float buf[lokdin::kVisualizerSize];
+    gEngine.getVisualizerSamples(buf);
     jfloatArray arr = env->NewFloatArray(lokdin::kVisualizerSize);
     if (arr != nullptr) {
-        env->SetFloatArrayRegion(arr, 0, lokdin::kVisualizerSize, samples);
+        env->SetFloatArrayRegion(arr, 0, lokdin::kVisualizerSize, buf);
     }
     return arr;
 }

@@ -14,13 +14,17 @@ object LokdinNativeBridge {
     ): Boolean
     external fun nativeStop()
 
+    // Gain & Transport
     external fun nativeSetPreampDb(db: Float)
     external fun nativeSetReplayGainDb(db: Float)
     external fun nativeSetHeadroomDb(db: Float)
     external fun nativeSetLimiter(enabled: Boolean)
     external fun nativeSetTestTone(enabled: Boolean)
     external fun nativeSetMutedFade(muted: Boolean)
+    external fun nativeSetFadeRamp(targetGain: Float, durationMs: Float, curveType: Int)
+    external fun nativeSetSoftwareVolume(linearGain: Float)
 
+    // 64-Band EQ (LR / L / R / Mid / Side) & Tone
     external fun nativeUpdateBand(
         index: Int,
         type: Int,
@@ -33,6 +37,7 @@ object LokdinNativeBridge {
     external fun nativeSetToneBass(freqHz: Double, gainDb: Double, q: Double, enabled: Boolean)
     external fun nativeSetToneTreble(freqHz: Double, gainDb: Double, q: Double, enabled: Boolean)
 
+    // Spatial & Reverb
     external fun nativeSetStereoX(width: Float)
     external fun nativeSetMono(enabled: Boolean)
     external fun nativeSetBalance(balance: Float)
@@ -44,11 +49,32 @@ object LokdinNativeBridge {
         width: Float
     )
 
+    // Block 1 Advanced DSP
+    external fun nativeSetSubBassSynth(drive: Float, subMix: Float, cutoffHz: Float)
+    external fun nativeSetAnalogColor(tubeDrive: Float, tapeDrive: Float, exciterMix: Float)
+    external fun nativeSetMultibandComp(
+        lowThreshDb: Float,
+        midThreshDb: Float,
+        highThreshDb: Float,
+        ratio: Float,
+        makeupDb: Float,
+        mix: Float
+    )
+    external fun nativeSetSpatialFx(
+        crossfeedAmount: Float,
+        haasMs: Float,
+        invertL: Boolean,
+        invertR: Boolean
+    )
+    external fun nativeSetLoudness(amount: Float)
+    external fun nativeSetOutputHygiene(dcBlocker: Boolean, dither: Boolean)
+    external fun nativeSetDspBypass(bypass: Boolean, loudnessMatched: Boolean)
+
+    // Telemetry & Ring Buffer
     external fun nativeGetSampleRate(): Int
     external fun nativeGetAudioApi(): Int
     external fun nativeGetPeakAndOverload(): FloatArray
     external fun nativeGetVisualizerSamples(): FloatArray
-
     external fun nativePushPcm(pcm: FloatArray, length: Int)
     external fun nativeClearBuffer()
 }

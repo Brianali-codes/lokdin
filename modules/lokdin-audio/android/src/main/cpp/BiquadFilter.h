@@ -21,7 +21,9 @@ enum class FilterType : int32_t {
 enum class ChannelMode : int32_t {
     LR = 0,
     LeftOnly = 1,
-    RightOnly = 2
+    RightOnly = 2,
+    MidOnly = 3,
+    SideOnly = 4
 };
 
 struct BiquadCoeffs {
@@ -144,7 +146,6 @@ inline BiquadCoeffs computeBiquad(
 }
 
 inline double processBiquad(double in, const BiquadCoeffs& c, BiquadState& s) noexcept {
-    // Direct Form II Transposed in 64-bit precision
     const double out = c.b0 * in + s.z1;
     s.z1 = c.b1 * in - c.a1 * out + s.z2;
     s.z2 = c.b2 * in - c.a2 * out;

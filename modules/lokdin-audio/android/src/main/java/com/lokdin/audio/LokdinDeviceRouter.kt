@@ -9,8 +9,10 @@ import android.os.Handler
 import android.os.Looper
 
 data class ActiveAudioRoute(
-    val routeType: String,   // "usb" | "bluetooth" | "wired" | "speaker"
-    val deviceName: String
+    val routeType: String,              // "usb" | "bluetooth" | "wired" | "speaker"
+    val deviceName: String,
+    val deviceId: String,               // Stable key for per-device EQ auto-switching
+    val supportedSampleRates: List<Int> // Hardware-supported rates (e.g. 44100, 48000, 96000, 192000)
 )
 
 class LokdinDeviceRouter(
@@ -52,18 +54,45 @@ class LokdinDeviceRouter(
     fun getActiveRoute(): ActiveAudioRoute {
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
 
-        outputs.firstOrNull { isUsb(it.type) }?.let {
-            return ActiveAudioRoute("usb", it.productName?.toString().orEmpty().ifBlank { "USB DAC" })
+        outputs.firstOrNull { isUsb(it.type) }?.let { d ->
+            return buildRoute("usb", d, "USB DAC")
         }
-        outputs.firstOrNull { isBluetooth(it.type) }?.let {
-            return ActiveAudioRoute("bluetooth", it.productName?.toString().orEmpty().ifBlank { "Bluetooth Audio" })
+        outputs.firstOrNull { isBluetooth(it.type) }?.let { d ->
+            return buildRoute("bluetooth", d, "Bluetooth Audio")
         }
-        outputs.firstOrNull { isWired(it.type) }?.let {
-            return ActiveAudioRoute("wired", it.productName?.toString().orEmpty().ifBlank { "Wired Headphones" })
+        outputs.firstOrNull { isWired(it.type) }?.let { d ->
+            return buildRoute("wired", d, "Wired Headphones")
         }
 
         val speaker = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        return ActiveAudioRoute("speaker", speaker?.productName?.toString().orEmpty().ifBlank { "Phone Speaker" })
+        return if (speaker != null) {
+            buildRoute("speaker", speaker, "Phone Speaker")
+        } else {
+            ActiveAudioRoute("speaker", "Phone Speaker", "speaker:default", listOf(48000))
+        }
+    }
+
+    private fun buildRoute(routeType: String, device: AudioDeviceInfo, fallbackName: String): ActiveAudioRoute {
+        val name = device.productName?.toString().orEmpty().ifBlank { fallbackName }
+        val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            device.address.orEmpty()
+        } else {
+            ""
+        }
+        val stableId = "$routeType:${addr.ifBlank { name }}".lowercase()
+        val rates = device.sampleRates
+            ?.filter { it > 0 }
+            ?.distinct()
+            ?.sorted()
+            ?.ifEmpty { listOf(48000) }
+            ?: listOf(48000)
+
+        return ActiveAudioRoute(
+            routeType = routeType,
+            deviceName = name,
+            deviceId = stableId,
+            supportedSampleRates = rates
+        )
     }
 
     private fun isUsb(type: Int): Boolean =

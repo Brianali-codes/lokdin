@@ -1,6 +1,8 @@
 package com.lokdin.audio
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -31,7 +34,7 @@ class LokdinPlaybackService : MediaLibraryService() {
     private fun loadAutoTracks(): List<Map<String, Any?>> {
         return try {
             LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
@@ -90,25 +93,8 @@ class LokdinPlaybackService : MediaLibraryService() {
                     val album = (t["album"] as? String).orEmpty()
                     val art = t["artworkUri"] as? String
 
-                    val meta = MediaMetadata.Builder()
-                        .setTitle(title)
-                        .setArtist(artist)
-                        .setAlbumTitle(album)
-                        .setIsBrowsable(false)
-                        .setIsPlayable(true)
-                    if (!art.isNullOrBlank()) {
-                        meta.setArtworkUri(Uri.parse(art))
-                    }
-
-                    items.add(
-                        MediaItem.Builder()
-                            .setMediaId(uri)
-                            .setUri(uri)
-                            .setMediaMetadata(meta.build())
-                            .build()
-                    )
+                    items.add(buildMediaItem(uri, title, artist, album, art))
                 }
-
                 return Futures.immediateFuture(
                     LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
                 )
@@ -124,11 +110,8 @@ class LokdinPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> {
             val resolved = ArrayList<MediaItem>(mediaItems.size)
             for (item in mediaItems) {
-                if (item.localConfiguration != null) {
-                    resolved.add(item)
-                } else {
-                    resolved.add(item.buildUpon().setUri(item.mediaId).build())
-                }
+                if (item.localConfiguration != null) resolved.add(item)
+                else resolved.add(item.buildUpon().setUri(item.mediaId).build())
             }
             return Futures.immediateFuture(resolved)
         }
@@ -136,14 +119,48 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build())
+
         val player = getOrCreatePlayer(applicationContext)
         getOrCreateRouter(applicationContext).startListening()
 
-        mediaLibrarySession = MediaLibrarySession.Builder(
-            this,
-            player,
-            libraryCallback
-        ).build()
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val sessionActivity = launchIntent?.let {
+            PendingIntent.getActivity(
+                this,
+                0,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val builder = MediaLibrarySession.Builder(this, player, libraryCallback)
+        if (sessionActivity != null) {
+            builder.setSessionActivity(sessionActivity)
+        }
+        mediaLibrarySession = builder.build()
+        activeService = this
+
+        if (player.playWhenReady || player.isPlaying) {
+            mediaLibrarySession?.let { onUpdateNotification(it, true) }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        mediaLibrarySession?.let { session ->
+            if (session.player.playWhenReady || session.player.isPlaying) {
+                onUpdateNotification(session, true)
+            }
+        }
+        return result
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaLibrarySession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -151,17 +168,54 @@ class LokdinPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        activeService = null
         deviceRouter?.stopListening()
         mediaLibrarySession?.release()
         mediaLibrarySession = null
         super.onDestroy()
     }
 
+    fun triggerNotificationUpdate() {
+        mediaLibrarySession?.let { session ->
+            onUpdateNotification(session, session.player.playWhenReady || session.player.isPlaying)
+        }
+    }
+
     companion object {
         val oboeProcessor = LokdinOboeAudioProcessor()
         private var sharedPlayer: ExoPlayer? = null
         private var deviceRouter: LokdinDeviceRouter? = null
+        @Volatile private var activeService: LokdinPlaybackService? = null
         private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun buildMediaItem(
+            uri: String,
+            title: String = "",
+            artist: String = "",
+            album: String = "",
+            artworkUri: String? = null
+        ): MediaItem {
+            val meta = MediaMetadata.Builder()
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+            if (title.isNotBlank()) meta.setTitle(title)
+            if (artist.isNotBlank()) meta.setArtist(artist)
+            if (album.isNotBlank()) meta.setAlbumTitle(album)
+            if (!artworkUri.isNullOrBlank()) {
+                runCatching { meta.setArtworkUri(Uri.parse(artworkUri)) }
+            }
+            return MediaItem.Builder()
+                .setMediaId(uri)
+                .setUri(uri)
+                .setMediaMetadata(meta.build())
+                .build()
+        }
+
+        private fun ensureServiceStarted(context: Context) {
+            runCatching {
+                context.startService(Intent(context, LokdinPlaybackService::class.java))
+            }
+        }
 
         fun getOrCreateRouter(context: Context): LokdinDeviceRouter {
             deviceRouter?.let { return it }
@@ -202,30 +256,69 @@ class LokdinPlaybackService : MediaLibraryService() {
             else mainHandler.post(block)
         }
 
-        fun loadUri(context: Context, uri: String) = runOnMain {
+        fun loadUri(
+            context: Context,
+            uri: String,
+            title: String = "",
+            artist: String = "",
+            album: String = "",
+            artworkUri: String? = null
+        ) = runOnMain {
+            ensureServiceStarted(context)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
-            player.setMediaItem(MediaItem.fromUri(uri))
+            player.setMediaItem(buildMediaItem(uri, title, artist, album, artworkUri))
             player.prepare()
+            activeService?.triggerNotificationUpdate()
         }
 
         fun setQueue(context: Context, uris: List<String>, startIndex: Int) = runOnMain {
+            ensureServiceStarted(context)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
-            val items = uris.map { MediaItem.fromUri(it) }
+            val items = uris.map { buildMediaItem(it) }
             val safeIndex = startIndex.coerceIn(0, maxOf(0, items.size - 1))
             player.setMediaItems(items, safeIndex, 0L)
             player.prepare()
+            activeService?.triggerNotificationUpdate()
+        }
+
+        fun setQueueWithMetadata(
+            context: Context,
+            tracks: List<Map<String, Any?>>,
+            startIndex: Int
+        ) = runOnMain {
+            ensureServiceStarted(context)
+            val player = getOrCreatePlayer(context)
+            LokdinNativeBridge.nativeClearBuffer()
+            val items = tracks.mapNotNull { t ->
+                val uri = t["uri"] as? String ?: return@mapNotNull null
+                buildMediaItem(
+                    uri = uri,
+                    title = (t["title"] as? String).orEmpty(),
+                    artist = (t["artist"] as? String).orEmpty(),
+                    album = (t["album"] as? String).orEmpty(),
+                    artworkUri = t["artworkUri"] as? String
+                )
+            }
+            if (items.isEmpty()) return@runOnMain
+            val safeIndex = startIndex.coerceIn(0, maxOf(0, items.size - 1))
+            player.setMediaItems(items, safeIndex, 0L)
+            player.prepare()
+            activeService?.triggerNotificationUpdate()
         }
 
         fun play(context: Context) = runOnMain {
+            ensureServiceStarted(context)
             LokdinNativeBridge.nativeSetMutedFade(false)
             getOrCreatePlayer(context).play()
+            activeService?.triggerNotificationUpdate()
         }
 
         fun pause(context: Context) = runOnMain {
             LokdinNativeBridge.nativeSetMutedFade(true)
             getOrCreatePlayer(context).pause()
+            activeService?.triggerNotificationUpdate()
         }
 
         fun togglePlayPause(context: Context) = runOnMain {
@@ -245,6 +338,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             if (player.hasNextMediaItem()) {
                 LokdinNativeBridge.nativeClearBuffer()
                 player.seekToNextMediaItem()
+                activeService?.triggerNotificationUpdate()
             }
         }
 
@@ -253,6 +347,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             if (player.hasPreviousMediaItem()) {
                 LokdinNativeBridge.nativeClearBuffer()
                 player.seekToPreviousMediaItem()
+                activeService?.triggerNotificationUpdate()
             } else {
                 seekTo(context, 0L)
             }

@@ -28,25 +28,24 @@ bool LokdinDspEngine::startWithOptions(
         builder.setAudioApi(oboe::AudioApi::AAudio);
     } else if (audioApi == 2) {
         builder.setAudioApi(oboe::AudioApi::OpenSLES);
-    } else {
-        builder.setAudioApi(oboe::AudioApi::Unspecified);
     }
 
     if (requestedSampleRate > 0) {
         builder.setSampleRate(requestedSampleRate);
     }
 
-    if (builder.openStream(stream_) != oboe::Result::OK) {
-        // Fallback to shared Unspecified if exclusive/specific API was rejected by HAL
-        builder.setSharingMode(oboe::SharingMode::Shared)
-               ->setAudioApi(oboe::AudioApi::Unspecified);
-        if (builder.openStream(stream_) != oboe::Result::OK) {
-            return false;
-        }
+    oboe::Result res = builder.openStream(stream_);
+    if (res != oboe::Result::OK && exclusive) {
+        // Fallback to Shared if device rejects Exclusive
+        builder.setSharingMode(oboe::SharingMode::Shared);
+        res = builder.openStream(stream_);
+    }
+    if (res != oboe::Result::OK || !stream_) {
+        return false;
     }
 
-    const int32_t burst = stream_->getFramesPerBurst();
     const int32_t mult = std::max(1, std::min(8, bufferBurstMultiplier));
+    const int32_t burst = stream_->getFramesPerBurst();
     if (burst > 0) {
         stream_->setBufferSizeInFrames(burst * mult);
     }
@@ -59,7 +58,13 @@ bool LokdinDspEngine::startWithOptions(
         std::memory_order_relaxed
     );
 
+    dcBlocker_.reset();
+    subBass_.reset();
+    colorizer_.reset();
+    multibandComp_.reset();
+    spatialFx_.reset();
     reverb_.reset();
+
     return stream_->requestStart() == oboe::Result::OK;
 }
 
@@ -82,7 +87,7 @@ void LokdinDspEngine::setReplayGainDb(float db) noexcept {
 }
 
 void LokdinDspEngine::setHeadroomDb(float db) noexcept {
-    const float clamped = std::max(-12.0f, std::min(0.0f, db));
+    const float clamped = std::max(-18.0f, std::min(0.0f, db));
     headroomLinear_.store(std::pow(10.0f, clamped / 20.0f), std::memory_order_relaxed);
 }
 
@@ -95,14 +100,26 @@ void LokdinDspEngine::setTestToneEnabled(bool enabled) noexcept {
 }
 
 void LokdinDspEngine::setMutedFade(bool muted) noexcept {
-    targetFade_.store(muted ? 0.0f : 1.0f, std::memory_order_relaxed);
+    mutedFade_.store(muted, std::memory_order_relaxed);
+    fadeTarget_.store(muted ? 0.0f : 1.0f, std::memory_order_relaxed);
+    fadeDurationMs_.store(12.0f, std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setFadeRamp(float targetGain, float durationMs, int32_t curveType) noexcept {
+    fadeTarget_.store(std::max(0.0f, std::min(1.0f, targetGain)), std::memory_order_relaxed);
+    fadeDurationMs_.store(std::max(2.0f, std::min(12000.0f, durationMs)), std::memory_order_relaxed);
+    fadeCurveType_.store(std::max(0, std::min(2, curveType)), std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setSoftwareVolume(float linearGain) noexcept {
+    softwareVolume_.store(std::max(0.0f, std::min(1.0f, linearGain)), std::memory_order_relaxed);
 }
 
 void LokdinDspEngine::updateBand(
-    int32_t index, FilterType type, double freqHz, double gainDb, double q, bool enabled, ChannelMode channel
+    int32_t index, FilterType type, double freqHz, double gainDb,
+    double q, bool enabled, ChannelMode channel
 ) noexcept {
     if (index < 0 || index >= kMaxBands) return;
-
     const int32_t current = activeBank_.load(std::memory_order_acquire);
     const int32_t next = 1 - current;
 
@@ -110,55 +127,36 @@ void LokdinDspEngine::updateBand(
     banks_[next].bands[index] = computeBiquad(
         type,
         static_cast<double>(sampleRate_.load(std::memory_order_relaxed)),
-        freqHz,
-        gainDb,
-        q,
-        enabled,
-        channel
+        freqHz, gainDb, q, enabled, channel
     );
     if (index + 1 > banks_[next].activeCount) {
         banks_[next].activeCount = index + 1;
     }
-
     activeBank_.store(next, std::memory_order_release);
 }
 
 void LokdinDspEngine::setToneBass(double freqHz, double gainDb, double q, bool enabled) noexcept {
-    const int32_t current = activeBank_.load(std::memory_order_acquire);
-    const int32_t next = 1 - current;
-
-    banks_[next] = banks_[current];
-    banks_[next].bassTone = computeBiquad(
+    const int32_t next = 1 - activeBass_.load(std::memory_order_acquire);
+    bassCoeffs_[next] = computeBiquad(
         FilterType::LowShelf,
         static_cast<double>(sampleRate_.load(std::memory_order_relaxed)),
-        freqHz,
-        gainDb,
-        q,
-        enabled,
-        ChannelMode::LR
+        freqHz, gainDb, q, enabled, ChannelMode::LR
     );
-    activeBank_.store(next, std::memory_order_release);
+    activeBass_.store(next, std::memory_order_release);
 }
 
 void LokdinDspEngine::setToneTreble(double freqHz, double gainDb, double q, bool enabled) noexcept {
-    const int32_t current = activeBank_.load(std::memory_order_acquire);
-    const int32_t next = 1 - current;
-
-    banks_[next] = banks_[current];
-    banks_[next].trebleTone = computeBiquad(
+    const int32_t next = 1 - activeTreble_.load(std::memory_order_acquire);
+    trebleCoeffs_[next] = computeBiquad(
         FilterType::HighShelf,
         static_cast<double>(sampleRate_.load(std::memory_order_relaxed)),
-        freqHz,
-        gainDb,
-        q,
-        enabled,
-        ChannelMode::LR
+        freqHz, gainDb, q, enabled, ChannelMode::LR
     );
-    activeBank_.store(next, std::memory_order_release);
+    activeTreble_.store(next, std::memory_order_release);
 }
 
 void LokdinDspEngine::setStereoX(float width) noexcept {
-    stereoWidth_.store(std::max(0.0f, std::min(2.0f, width)), std::memory_order_relaxed);
+    stereoX_.store(std::max(0.0f, std::min(2.5f, width)), std::memory_order_relaxed);
 }
 
 void LokdinDspEngine::setMono(bool enabled) noexcept {
@@ -177,149 +175,301 @@ void LokdinDspEngine::setReverb(bool enabled, float roomSize, float damping, flo
     reverbWidth_.store(std::max(0.0f, std::min(1.0f, width)), std::memory_order_relaxed);
 }
 
-void LokdinDspEngine::readPeakTelemetry(float& peakL, float& peakR, bool& overloaded) noexcept {
-    peakL = peakL_.exchange(0.0f, std::memory_order_relaxed);
-    peakR = peakR_.exchange(0.0f, std::memory_order_relaxed);
-    overloaded = overloaded_.exchange(false, std::memory_order_relaxed);
+void LokdinDspEngine::setSubBassSynth(float drive, float subMix, float cutoffHz) noexcept {
+    subDrive_.store(std::max(0.0f, std::min(1.0f, drive)), std::memory_order_relaxed);
+    subMix_.store(std::max(0.0f, std::min(1.0f, subMix)), std::memory_order_relaxed);
+    subCutoffHz_.store(std::max(35.0f, std::min(140.0f, cutoffHz)), std::memory_order_relaxed);
 }
 
-void LokdinDspEngine::readVisualizerSamples(float* out64) const noexcept {
+void LokdinDspEngine::setAnalogColor(float tubeDrive, float tapeDrive, float exciterMix) noexcept {
+    tubeDrive_.store(std::max(0.0f, std::min(1.0f, tubeDrive)), std::memory_order_relaxed);
+    tapeDrive_.store(std::max(0.0f, std::min(1.0f, tapeDrive)), std::memory_order_relaxed);
+    exciterMix_.store(std::max(0.0f, std::min(1.0f, exciterMix)), std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setMultibandComp(
+    float lowThreshDb, float midThreshDb, float highThreshDb,
+    float ratio, float makeupDb, float mix
+) noexcept {
+    compLowThresh_.store(std::max(-40.0f, std::min(0.0f, lowThreshDb)), std::memory_order_relaxed);
+    compMidThresh_.store(std::max(-40.0f, std::min(0.0f, midThreshDb)), std::memory_order_relaxed);
+    compHighThresh_.store(std::max(-40.0f, std::min(0.0f, highThreshDb)), std::memory_order_relaxed);
+    compRatio_.store(std::max(1.0f, std::min(12.0f, ratio)), std::memory_order_relaxed);
+    compMakeupDb_.store(std::max(-6.0f, std::min(12.0f, makeupDb)), std::memory_order_relaxed);
+    compMix_.store(std::max(0.0f, std::min(1.0f, mix)), std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setSpatialFx(float crossfeedAmount, float haasMs, bool invertL, bool invertR) noexcept {
+    crossfeedAmt_.store(std::max(0.0f, std::min(1.0f, crossfeedAmount)), std::memory_order_relaxed);
+    haasMs_.store(std::max(-30.0f, std::min(30.0f, haasMs)), std::memory_order_relaxed);
+    invertL_.store(invertL, std::memory_order_relaxed);
+    invertR_.store(invertR, std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setLoudness(float amount) noexcept {
+    const double amt = std::max(0.0, std::min(1.0, static_cast<double>(amount)));
+    const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
+    const int32_t next = 1 - activeLoudness_.load(std::memory_order_acquire);
+    const bool en = amt > 0.005;
+
+    loudLowCoeffs_[next] = computeBiquad(FilterType::LowShelf, sr, 85.0, amt * 8.0, 0.7, en, ChannelMode::LR);
+    loudHighCoeffs_[next] = computeBiquad(FilterType::HighShelf, sr, 10000.0, amt * 4.5, 0.7, en, ChannelMode::LR);
+    activeLoudness_.store(next, std::memory_order_release);
+}
+
+void LokdinDspEngine::setOutputHygiene(bool dcBlocker, bool dither) noexcept {
+    dcBlockerEnabled_.store(dcBlocker, std::memory_order_relaxed);
+    ditherEnabled_.store(dither, std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::setDspBypass(bool bypass, bool loudnessMatched) noexcept {
+    dspBypass_.store(bypass, std::memory_order_relaxed);
+    loudnessMatchedBypass_.store(loudnessMatched, std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::getPeakAndOverload(float out3[3]) noexcept {
+    out3[0] = peakL_.exchange(0.0f, std::memory_order_relaxed);
+    out3[1] = peakR_.exchange(0.0f, std::memory_order_relaxed);
+    out3[2] = overloaded_.exchange(false, std::memory_order_relaxed) ? 1.0f : 0.0f;
+}
+
+void LokdinDspEngine::getVisualizerSamples(float outBuf[kVisualizerSize]) const noexcept {
     for (int32_t i = 0; i < kVisualizerSize; ++i) {
-        out64[i] = visSamples_[i].load(std::memory_order_relaxed);
+        outBuf[i] = visualizerTap_[i].load(std::memory_order_relaxed);
     }
 }
 
 oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
-    oboe::AudioStream* audioStream,
+    oboe::AudioStream*,
     void* audioData,
     int32_t numFrames
 ) {
     auto* out = static_cast<float*>(audioData);
-    const double totalGain =
+    const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
+
+    // Snapshot atomic parameters once per callback
+    const double masterGain =
         static_cast<double>(preampLinear_.load(std::memory_order_relaxed)) *
         static_cast<double>(replayGainLinear_.load(std::memory_order_relaxed)) *
         static_cast<double>(headroomLinear_.load(std::memory_order_relaxed));
-
+    const double swVol = static_cast<double>(softwareVolume_.load(std::memory_order_relaxed));
     const bool useLimiter = limiterEnabled_.load(std::memory_order_relaxed);
     const bool tone = testToneEnabled_.load(std::memory_order_relaxed);
-    const int32_t sr = sampleRate_.load(std::memory_order_relaxed);
+    const double targetFade = static_cast<double>(fadeTarget_.load(std::memory_order_relaxed));
+    const double fadeMs = static_cast<double>(fadeDurationMs_.load(std::memory_order_relaxed));
+    const int32_t fadeCurve = fadeCurveType_.load(std::memory_order_relaxed);
+    const double fadeStep = 1.0 / std::max(1.0, sr * (fadeMs * 0.001));
+
     const FilterBank& bank = banks_[activeBank_.load(std::memory_order_acquire)];
+    const BiquadCoeffs& bassC = bassCoeffs_[activeBass_.load(std::memory_order_acquire)];
+    const BiquadCoeffs& trebleC = trebleCoeffs_[activeTreble_.load(std::memory_order_acquire)];
+    const int32_t loudIdx = activeLoudness_.load(std::memory_order_acquire);
+    const BiquadCoeffs& loudLowC = loudLowCoeffs_[loudIdx];
+    const BiquadCoeffs& loudHighC = loudHighCoeffs_[loudIdx];
 
-    const double stereoW = static_cast<double>(stereoWidth_.load(std::memory_order_relaxed));
-    const bool isMono = monoEnabled_.load(std::memory_order_relaxed);
+    const double stereoWidth = static_cast<double>(stereoX_.load(std::memory_order_relaxed));
+    const bool mono = monoEnabled_.load(std::memory_order_relaxed);
     const double bal = static_cast<double>(balance_.load(std::memory_order_relaxed));
-    const double balGainL = bal > 0.0 ? (1.0 - bal) : 1.0;
-    const double balGainR = bal < 0.0 ? (1.0 + bal) : 1.0;
+    const double balL = bal > 0.0 ? (1.0 - bal) : 1.0;
+    const double balR = bal < 0.0 ? (1.0 + bal) : 1.0;
 
-    const bool useReverb = reverbEnabled_.load(std::memory_order_relaxed);
+    const bool revOn = reverbEnabled_.load(std::memory_order_relaxed);
     const float revRoom = reverbRoom_.load(std::memory_order_relaxed);
     const float revDamp = reverbDamp_.load(std::memory_order_relaxed);
     const float revWet = reverbWet_.load(std::memory_order_relaxed);
     const float revWidth = reverbWidth_.load(std::memory_order_relaxed);
 
-    const double fadeTarget = static_cast<double>(targetFade_.load(std::memory_order_relaxed));
-    const double fadeStep = 1.0 / std::max(1.0, static_cast<double>(sr) * 0.008); // ~8ms micro-fade
-    const double phaseInc = 2.0 * M_PI * 440.0 / static_cast<double>(sr);
+    const float subDrive = subDrive_.load(std::memory_order_relaxed);
+    const float subMix = subMix_.load(std::memory_order_relaxed);
+    const float subCut = subCutoffHz_.load(std::memory_order_relaxed);
 
+    const float tubeD = tubeDrive_.load(std::memory_order_relaxed);
+    const float tapeD = tapeDrive_.load(std::memory_order_relaxed);
+    const float excMix = exciterMix_.load(std::memory_order_relaxed);
+
+    const float cLow = compLowThresh_.load(std::memory_order_relaxed);
+    const float cMid = compMidThresh_.load(std::memory_order_relaxed);
+    const float cHigh = compHighThresh_.load(std::memory_order_relaxed);
+    const float cRatio = compRatio_.load(std::memory_order_relaxed);
+    const float cMakeup = compMakeupDb_.load(std::memory_order_relaxed);
+    const float cMix = compMix_.load(std::memory_order_relaxed);
+
+    const float cfAmt = crossfeedAmt_.load(std::memory_order_relaxed);
+    const float haas = haasMs_.load(std::memory_order_relaxed);
+    const bool invL = invertL_.load(std::memory_order_relaxed);
+    const bool invR = invertR_.load(std::memory_order_relaxed);
+
+    const bool useDc = dcBlockerEnabled_.load(std::memory_order_relaxed);
+    const bool useDither = ditherEnabled_.load(std::memory_order_relaxed);
+    const bool bypass = dspBypass_.load(std::memory_order_relaxed);
+    const bool matchBypass = loudnessMatchedBypass_.load(std::memory_order_relaxed);
+
+    const double phaseInc = 2.0 * M_PI * 440.0 / sr;
     float localPeakL = 0.0f;
     float localPeakR = 0.0f;
     bool localOverload = false;
+    const int32_t vizStep = std::max(1, numFrames / kVisualizerSize);
 
     for (int32_t i = 0; i < numFrames; ++i) {
         float stereoFrame[2] = {0.0f, 0.0f};
-        double sampleL = 0.0;
-        double sampleR = 0.0;
+        double dryL = 0.0, dryR = 0.0;
 
         if (tone) {
-            sampleL = 0.25 * std::sin(testPhase_);
-            sampleR = sampleL;
+            dryL = 0.25 * std::sin(testPhase_);
+            dryR = dryL;
             testPhase_ += phaseInc;
             if (testPhase_ >= 2.0 * M_PI) testPhase_ -= 2.0 * M_PI;
         } else if (ringBuffer_.read(stereoFrame, 2) == 2) {
-            sampleL = static_cast<double>(stereoFrame[0]);
-            sampleR = static_cast<double>(stereoFrame[1]);
+            dryL = static_cast<double>(stereoFrame[0]);
+            dryR = static_cast<double>(stereoFrame[1]);
         }
 
-        // 1. Gain stage (Preamp * ReplayGain * No-DVC Headroom)
-        sampleL *= totalGain;
-        sampleR *= totalGain;
-
-        // 2. Dedicated Bass & Treble Tone Knobs
-        if (bank.bassTone.enabled) {
-            sampleL = processBiquad(sampleL, bank.bassTone, bassStateL_);
-            sampleR = processBiquad(sampleR, bank.bassTone, bassStateR_);
-        }
-        if (bank.trebleTone.enabled) {
-            sampleL = processBiquad(sampleL, bank.trebleTone, trebleStateL_);
-            sampleR = processBiquad(sampleR, bank.trebleTone, trebleStateR_);
+        if (useDc) {
+            dcBlocker_.process(dryL, dryR, sr);
         }
 
-        // 3. Up to 64-band Parametric / Graphic EQ
+        // Track dry RMS for loudness-matched A/B bypass
+        const double drySq = 0.5 * (dryL * dryL + dryR * dryR);
+        dryRms_ += 0.0004 * (drySq - dryRms_);
+
+        double l = dryL * masterGain;
+        double r = dryR * masterGain;
+
+        // 1. 64-Band EQ (supports LR, Left, Right, MidOnly, SideOnly)
         for (int32_t b = 0; b < bank.activeCount; ++b) {
             const auto& c = bank.bands[b];
             if (!c.enabled) continue;
-            if (c.channel == ChannelMode::LR || c.channel == ChannelMode::LeftOnly) {
-                sampleL = processBiquad(sampleL, c, stateL_[b]);
+            if (c.channel == ChannelMode::LR) {
+                l = processBiquad(l, c, stateL_[b]);
+                r = processBiquad(r, c, stateR_[b]);
+            } else if (c.channel == ChannelMode::LeftOnly) {
+                l = processBiquad(l, c, stateL_[b]);
+            } else if (c.channel == ChannelMode::RightOnly) {
+                r = processBiquad(r, c, stateR_[b]);
+            } else if (c.channel == ChannelMode::MidOnly) {
+                double mid = (l + r) * 0.5;
+                const double side = (l - r) * 0.5;
+                mid = processBiquad(mid, c, stateL_[b]);
+                l = mid + side;
+                r = mid - side;
+            } else if (c.channel == ChannelMode::SideOnly) {
+                const double mid = (l + r) * 0.5;
+                double side = (l - r) * 0.5;
+                side = processBiquad(side, c, stateR_[b]);
+                l = mid + side;
+                r = mid - side;
             }
-            if (c.channel == ChannelMode::LR || c.channel == ChannelMode::RightOnly) {
-                sampleR = processBiquad(sampleR, c, stateR_[b]);
+        }
+
+        // 2. Tone Shelves + Fletcher-Munson Loudness
+        if (bassC.enabled) {
+            l = processBiquad(l, bassC, bassStateL_);
+            r = processBiquad(r, bassC, bassStateR_);
+        }
+        if (trebleC.enabled) {
+            l = processBiquad(l, trebleC, trebleStateL_);
+            r = processBiquad(r, trebleC, trebleStateR_);
+        }
+        if (loudLowC.enabled) {
+            l = processBiquad(l, loudLowC, loudLowL_);
+            r = processBiquad(r, loudLowC, loudLowR_);
+            l = processBiquad(l, loudHighC, loudHighL_);
+            r = processBiquad(r, loudHighC, loudHighR_);
+        }
+
+        // 3. Psychoacoustic Sub-Bass Harmonic Synth
+        subBass_.process(l, r, sr, subDrive, subMix, subCut);
+
+        // 4. 3-Band Multiband Compressor
+        multibandComp_.process(l, r, sr, cLow, cMid, cHigh, cRatio, cMakeup, cMix);
+
+        // 5. Analog Tube / Tape / Aural Exciter
+        colorizer_.process(l, r, sr, tubeD, tapeD, excMix);
+
+        // 6. StereoX Mid-Side Expansion
+        if (std::abs(stereoWidth - 1.0) > 0.001) {
+            const double mid = (l + r) * 0.5;
+            const double side = (l - r) * 0.5 * stereoWidth;
+            l = mid + side;
+            r = mid - side;
+        }
+
+        // 7. BS2B Crossfeed, Haas 3D Widener & Phase Flip
+        spatialFx_.process(l, r, sr, cfAmt, haas, invL, invR);
+
+        // 8. Mono & L/R Balance
+        if (mono) {
+            const double m = (l + r) * 0.5;
+            l = m;
+            r = m;
+        } else {
+            l *= balL;
+            r *= balR;
+        }
+
+        // 9. Stereo Reverb
+        if (revOn) {
+            reverb_.process(l, r, revRoom, revDamp, revWet, revWidth);
+        }
+
+        // Track wet RMS for Loudness-Matched A/B Bypass
+        const double wetSq = 0.5 * (l * l + r * r);
+        wetRms_ += 0.0004 * (wetSq - wetRms_);
+
+        if (bypass) {
+            double matchGain = 1.0;
+            if (matchBypass && dryRms_ > 1e-8) {
+                matchGain = std::max(0.25, std::min(4.0, std::sqrt(wetRms_ / dryRms_)));
             }
+            l = dryL * matchGain;
+            r = dryR * matchGain;
         }
 
-        // 4. StereoX (Mid-Side Expansion) or True Mono
-        if (isMono) {
-            const double m = (sampleL + sampleR) * 0.5;
-            sampleL = m;
-            sampleR = m;
-        } else if (std::abs(stereoW - 1.0) > 1e-4) {
-            const double mid = (sampleL + sampleR) * 0.5;
-            const double side = (sampleL - sampleR) * 0.5 * stereoW;
-            sampleL = mid + side;
-            sampleR = mid - side;
-        }
-
-        // 5. Reverb / Room Simulation
-        if (useReverb) {
-            reverb_.process(sampleL, sampleR, revRoom, revDamp, revWet, revWidth);
-        }
-
-        // 6. L/R Balance + Micro-fade
-        if (currentFade_ < fadeTarget) {
-            currentFade_ = std::min(fadeTarget, currentFade_ + fadeStep);
-        } else if (currentFade_ > fadeTarget) {
-            currentFade_ = std::max(fadeTarget, currentFade_ - fadeStep);
-        }
-
-        sampleL *= balGainL * currentFade_;
-        sampleR *= balGainR * currentFade_;
-
-        // 7. Overload check & Soft Limiter
-        if (std::abs(sampleL) > 1.0 || std::abs(sampleR) > 1.0) {
+        // 10. Limiter & Overload Detection
+        if (std::abs(l) > 0.99 || std::abs(r) > 0.99) {
             localOverload = true;
         }
         if (useLimiter) {
-            sampleL = std::tanh(sampleL);
-            sampleR = std::tanh(sampleR);
-        } else {
-            sampleL = std::max(-1.0, std::min(1.0, sampleL));
-            sampleR = std::max(-1.0, std::min(1.0, sampleR));
+            l = std::tanh(l);
+            r = std::tanh(r);
         }
 
-        const float fL = static_cast<float>(sampleL);
-        const float fR = static_cast<float>(sampleR);
-        out[i * 2]     = fL;
-        out[i * 2 + 1] = fR;
+        // 11. Click-Free Micro-Fade + Software Micro-Volume + TPDF Dither
+        if (fadeProgress_ < targetFade) fadeProgress_ = std::min(targetFade, fadeProgress_ + fadeStep);
+        else if (fadeProgress_ > targetFade) fadeProgress_ = std::max(targetFade, fadeProgress_ - fadeStep);
 
-        localPeakL = std::max(localPeakL, std::abs(fL));
-        localPeakR = std::max(localPeakR, std::abs(fR));
+        double shapedFade = fadeProgress_;
+        if (fadeCurve == 1) {
+            shapedFade = std::sin(fadeProgress_ * (M_PI * 0.5)); // Equal-Power
+        } else if (fadeCurve == 2) {
+            shapedFade = fadeProgress_ * fadeProgress_; // Exponential
+        }
+        fadeGain_ = shapedFade;
 
-        if ((i & 3) == 0) {
-            visSamples_[visWriteIdx_].store((fL + fR) * 0.5f, std::memory_order_relaxed);
-            visWriteIdx_ = (visWriteIdx_ + 1) & (kVisualizerSize - 1);
+        l *= fadeGain_ * swVol;
+        r *= fadeGain_ * swVol;
+
+        if (useDither) {
+            l += dither_.nextNoise();
+            r += dither_.nextNoise();
+        }
+
+        const float outL = static_cast<float>(l);
+        const float outR = static_cast<float>(r);
+        out[i * 2] = outL;
+        out[i * 2 + 1] = outR;
+
+        localPeakL = std::max(localPeakL, std::abs(outL));
+        localPeakR = std::max(localPeakR, std::abs(outR));
+
+        if (i % vizStep == 0) {
+            const int32_t slot = i / vizStep;
+            if (slot < kVisualizerSize) {
+                visualizerTap_[slot].store((outL + outR) * 0.5f, std::memory_order_relaxed);
+            }
         }
     }
 
-    // Publish peak & overload atomically
     float prevL = peakL_.load(std::memory_order_relaxed);
     if (localPeakL > prevL) peakL_.store(localPeakL, std::memory_order_relaxed);
     float prevR = peakR_.load(std::memory_order_relaxed);

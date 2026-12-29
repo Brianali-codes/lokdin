@@ -1,6 +1,8 @@
 // src/app/index.tsx
+import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Modal,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -14,23 +16,15 @@ import type {
   PlaybackSnapshot,
   ScannedTrack,
 } from '../audio/engineContract';
+import { type LrcLine, parseLrc } from '../audio/libraryUtils';
 import { MOCK_TRACKS } from '../audio/mockLibrary';
 import {
-  RotaryKnob,
-  SpectrumVisualizer,
-  VerticalFader,
-} from '../components/DspControls';
+  ReactiveVisualizer,
+  StudioSeekbar,
+} from '../components/StudioControls';
+import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
-import {
-  DEFAULT_UI_MODULES,
-  THEMES,
-  ThemeId,
-  UiModuleConfig,
-  ZEN_UI_MODULES,
-} from '../theme/themes';
-
-const GRAPHIC_LABELS = ['31', '62', '125', '250', '500', '1K', '2K', '4K', '8K', '16K'];
-const GRAPHIC_FREQS_HZ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+import { THEMES, type ThemeId } from '../theme/themes';
 
 function formatTime(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -56,15 +50,22 @@ function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
   };
 }
 
-export default function LokdinMainScreen() {
-  const { themeId, setThemeId, theme, currentTrack, setCurrentTrack } = useLokdinApp();
+export default function NowPlayingScreen() {
+  const router = useRouter();
+  const { themeId, setThemeId, theme, currentTrack, setCurrentTrack, queue } =
+    useLokdinApp();
 
-  const [isProUnlocked, setIsProUnlocked] = useState(false);
-  const [showCustomizer, setShowCustomizer] = useState(false);
-  const [uiModules, setUiModules] = useState<UiModuleConfig>(DEFAULT_UI_MODULES);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [isProUnlocked, setIsProUnlocked] = useState(true);
+  const [showSkinsModal, setShowSkinsModal] = useState(false);
+  const [showAudioInfoModal, setShowAudioInfoModal] = useState(false);
 
-  // Playback & Telemetry
+  const [showVisualizer, setShowVisualizer] = useState(true);
+  const [showInlineLyrics, setShowInlineLyrics] = useState(false);
+  const [inlineLyrics, setInlineLyrics] = useState<LrcLine[]>([]);
+  const [seekbarStyle, setSeekbarStyle] = useState<'waveform' | 'classic'>('waveform');
+  const [repeatMode, setRepeatMode] = useState<0 | 1 | 2>(0);
+  const [shuffleOn, setShuffleOn] = useState(false);
+
   const [playback, setPlayback] = useState<PlaybackSnapshot>({
     isPlaying: false,
     positionMs: 0,
@@ -73,22 +74,6 @@ export default function LokdinMainScreen() {
   });
   const [audioInfo, setAudioInfo] = useState<AudioInfoSnapshot | null>(null);
 
-  // DSP Rack State
-  const [eqMode, setEqMode] = useState<'graphic' | 'parametric'>('graphic');
-  const [eqEnabled, setEqEnabled] = useState(true);
-  const [toneEnabled, setToneEnabled] = useState(true);
-  const [limiterEnabled, setLimiterEnabled] = useState(true);
-  const [preampDb, setPreampDb] = useState(0.0);
-  const [bassPct, setBassPct] = useState(50);
-  const [treblePct, setTreblePct] = useState(50);
-  const [graphicBands, setGraphicBands] = useState<number[]>([
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  ]);
-  const [paramBands, setParamBands] = useState([
-    { id: '1', label: 'Band 1', channel: 'L+R', gain: 3.0, freq: 100, q: 1.05, color: '#5A1E1E' },
-    { id: '2', label: 'Band 2', channel: 'L+R', gain: 2.0, freq: 3200, q: 1.8, color: '#1C4426' },
-  ]);
-
   const syncState = useCallback(async () => {
     const [pb, info] = await Promise.all([
       audioEngine.getPlaybackSnapshot(),
@@ -96,9 +81,14 @@ export default function LokdinMainScreen() {
     ]);
     setPlayback(pb);
     setAudioInfo(info);
-  }, []);
+    if (queue.length > 0 && pb.currentIndex >= 0 && pb.currentIndex < queue.length) {
+      const active = queue[pb.currentIndex];
+      if (active && active.id !== currentTrack?.id) {
+        setCurrentTrack(active);
+      }
+    }
+  }, [queue, currentTrack?.id, setCurrentTrack]);
 
-  // Load initial track if none selected from Library yet
   useEffect(() => {
     if (!currentTrack && MOCK_TRACKS[0]) {
       const initial = mockToScannedTrack(MOCK_TRACKS[0]);
@@ -115,79 +105,31 @@ export default function LokdinMainScreen() {
     return () => clearInterval(id);
   }, [syncState]);
 
-  const handleSelectTheme = useCallback(
-    (nextId: ThemeId) => {
-      const target = THEMES[nextId];
-      if (target.isPro && !isProUnlocked) {
-        setStatusBanner(
-          `"${target.name}" is a Lock-In Pro skin (one-time unlock). Tap FREE above to preview!`
-        );
+  // Load sidecar .lrc whenever track changes for inline lyrics overlay
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (!currentTrack?.path) {
+        setInlineLyrics([]);
         return;
       }
-      setThemeId(nextId);
-      setStatusBanner(null);
-      setUiModules(nextId === 'zen' ? ZEN_UI_MODULES : DEFAULT_UI_MODULES);
-    },
-    [isProUnlocked, setThemeId]
-  );
+      const raw = await audioEngine.getSidecarLyrics(currentTrack.path);
+      if (active) setInlineLyrics(raw ? parseLrc(raw) : []);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.path]);
 
-  const handleToggleModule = useCallback((key: keyof UiModuleConfig) => {
-    setUiModules((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
-
-  const handlePreampChange = useCallback((nextDb: number) => {
-    setPreampDb(nextDb);
-    audioEngine.setPreampDb(nextDb);
-  }, []);
-
-  const handleBandChange = useCallback(
-    (index: number, nextDb: number) => {
-      setGraphicBands((prev) => {
-        const copy = [...prev];
-        copy[index] = nextDb;
-        return copy;
-      });
-      audioEngine.updateBand({
-        index,
-        type: 'peaking',
-        freqHz: GRAPHIC_FREQS_HZ[index],
-        gainDb: nextDb,
-        q: 1.4,
-        enabled: eqEnabled,
-        channel: 'lr',
-      });
-    },
-    [eqEnabled]
-  );
-
-  const handleBassChange = useCallback(
-    (pct: number) => {
-      setBassPct(pct);
-      const gainDb = ((pct - 50) / 50) * 12;
-      audioEngine.setToneBass({ freqHz: 90, gainDb, q: 0.7, enabled: toneEnabled });
-    },
-    [toneEnabled]
-  );
-
-  const handleTrebleChange = useCallback(
-    (pct: number) => {
-      setTreblePct(pct);
-      const gainDb = ((pct - 50) / 50) * 12;
-      audioEngine.setToneTreble({ freqHz: 8500, gainDb, q: 0.7, enabled: toneEnabled });
-    },
-    [toneEnabled]
-  );
-
-  const handleSelectMockTrack = useCallback(
-    async (mock: (typeof MOCK_TRACKS)[number]) => {
-      const track = mockToScannedTrack(mock);
-      setCurrentTrack(track);
-      await audioEngine.loadTrack(track.uri);
-      await audioEngine.play();
-      await syncState();
-    },
-    [setCurrentTrack, syncState]
-  );
+  const activeLyricIdx = useMemo(() => {
+    let idx = -1;
+    for (let i = 0; i < inlineLyrics.length; i++) {
+      if (inlineLyrics[i].timeMs >= 0 && inlineLyrics[i].timeMs <= playback.positionMs) {
+        idx = i;
+      }
+    }
+    return idx;
+  }, [inlineLyrics, playback.positionMs]);
 
   const handleTogglePlay = useCallback(async () => {
     if (playback.isPlaying) await audioEngine.pause();
@@ -195,81 +137,361 @@ export default function LokdinMainScreen() {
     await syncState();
   }, [playback.isPlaying, syncState]);
 
-  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
-  const progressPct =
-    activeDurationMs > 0 ? Math.min(100, (playback.positionMs / activeDurationMs) * 100) : 0;
-
-  const cardStyle = useMemo(
-    () => ({
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderStyle: theme.borderStyle,
-      borderWidth: theme.borderWidth,
-      borderRadius: theme.radius,
-    }),
-    [theme]
+  const handleSeek = useCallback(
+    async (ms: number) => {
+      await audioEngine.seekTo(ms);
+      await syncState();
+    },
+    [syncState]
   );
+
+  const handleCycleRepeat = useCallback(async () => {
+    const next = ((repeatMode + 1) % 3) as 0 | 1 | 2;
+    setRepeatMode(next);
+    await audioEngine.setRepeatMode(next);
+  }, [repeatMode]);
+
+  const handleSelectTheme = useCallback(
+    (id: ThemeId) => {
+      const target = THEMES[id];
+      if (target.isPro && !isProUnlocked) return;
+      setThemeId(id);
+      if (id === 'zen') setShowVisualizer(false);
+    },
+    [isProUnlocked, setThemeId]
+  );
+
+  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
+  const playTextColor = useMemo(
+    () => (theme.id === 'obsidian' || theme.id === 'zen' ? '#090B0E' : '#FFFFFF'),
+    [theme.id]
+  );
+
+  const metaLine = useMemo(() => {
+    if (!currentTrack) return '';
+    const fmt = (currentTrack.mimeType || '').replace(/^audio\//i, '').toUpperCase();
+    const kbps = currentTrack.bitrate ? `${Math.round(currentTrack.bitrate / 1000)} kbps` : '';
+    const yr = currentTrack.year ? String(currentTrack.year) : '';
+    return [fmt, kbps, yr].filter(Boolean).join(' • ');
+  }, [currentTrack]);
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]}>
-      <ScrollView contentContainerStyle={styles.container}>
-        {/* Top Bar */}
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.brand, { color: theme.text, fontFamily: theme.fontFamily }]}>
-              LOKDIN
-            </Text>
-            <Text style={[styles.subBrand, { color: theme.textMuted, fontFamily: theme.fontFamily }]}>
-              {theme.name.toUpperCase()}
-            </Text>
-          </View>
-          <View style={styles.headerActions}>
-            <Pressable
-              onPress={() => setShowCustomizer((v) => !v)}
-              style={[styles.pillBtn, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
-            >
-              <Text style={[styles.pillText, { color: theme.text }]}>
-                {showCustomizer ? 'CLOSE SKINS' : 'SKINS & UI'}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setIsProUnlocked((v) => !v);
-                setStatusBanner(null);
-              }}
+      <View style={styles.screen}>
+        {/* Top Bar: Audio Path Badge + Skins Trigger */}
+        <View style={styles.topBar}>
+          <Pressable
+            onPress={() => setShowAudioInfoModal(true)}
+            style={[
+              styles.badgePill,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                borderStyle: theme.borderStyle,
+              },
+            ]}
+          >
+            <View
               style={[
-                styles.pillBtn,
+                styles.statusDot,
                 {
-                  backgroundColor: isProUnlocked ? theme.accent : theme.surfaceAlt,
+                  backgroundColor: audioInfo?.isResampled
+                    ? theme.accentSecondary
+                    : theme.accent,
+                },
+              ]}
+            />
+            <Text style={[styles.badgeText, { color: theme.text, fontFamily: theme.fontFamily }]}>
+              {audioInfo
+                ? `${audioInfo.audioApi.toUpperCase()} • ${(audioInfo.outputSampleRateHz / 1000).toFixed(1)}kHz`
+                : '64-BIT DSP'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setShowSkinsModal(true)}
+            style={[
+              styles.badgePill,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                borderStyle: theme.borderStyle,
+              },
+            ]}
+          >
+            <Text style={[styles.badgeText, { color: theme.text, fontFamily: theme.fontFamily }]}>
+              {theme.name} ▾
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Hero Artwork / Inline Synced Lyrics Stage (Tap to flip) */}
+        <Pressable
+          onPress={() => setShowInlineLyrics((v) => !v)}
+          style={styles.artStage}
+        >
+          {showInlineLyrics ? (
+            <View
+              style={[
+                styles.lyricsBox,
+                {
+                  backgroundColor: theme.surface,
                   borderColor: theme.border,
+                  borderRadius: theme.radius,
                 },
               ]}
             >
-              <Text
-                style={[
-                  styles.pillText,
-                  { color: isProUnlocked ? '#051B11' : theme.text },
-                ]}
-              >
-                {isProUnlocked ? 'PRO UNLOCKED' : 'FREE'}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
+              {inlineLyrics.length === 0 ? (
+                <View style={styles.emptyLyrics}>
+                  <Text style={{ color: theme.textMuted, textAlign: 'center', fontSize: 13 }}>
+                    No local .lrc file found.
+                  </Text>
+                  <Pressable
+                    onPress={() => router.push('/lyrics')}
+                    style={[styles.badgePill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+                  >
+                    <Text style={{ color: playTextColor, fontWeight: '800', fontSize: 12 }}>
+                      Open Lyrics Tab to Fetch
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <ScrollView contentContainerStyle={{ gap: 8, padding: 14 }}>
+                  {inlineLyrics.map((line, i) => (
+                    <Text
+                      key={`${line.timeMs}-${i}`}
+                      style={{
+                        color: i === activeLyricIdx ? theme.accent : theme.textMuted,
+                        fontSize: i === activeLyricIdx ? 17 : 13,
+                        fontWeight: i === activeLyricIdx ? '900' : '500',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {line.text}
+                    </Text>
+                  ))}
+                </ScrollView>
+              )}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.artFrame,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                  borderStyle: theme.borderStyle,
+                  borderWidth: theme.borderWidth,
+                  borderRadius: theme.id === 'vinyl' ? 140 : theme.radius * 1.4,
+                },
+              ]}
+            >
+              <TrackArtwork
+                uri={currentTrack?.uri}
+                artworkUri={currentTrack?.artworkUri}
+                size={232}
+                borderRadius={theme.id === 'vinyl' ? 116 : theme.radius}
+                theme={theme}
+                fallbackLabel={playback.isPlaying ? '♫' : '♪'}
+              />
+            </View>
+          )}
+        </Pressable>
 
-        {statusBanner && (
-          <View style={[styles.banner, { backgroundColor: theme.surfaceAlt, borderColor: theme.accentSecondary }]}>
-            <Text style={[styles.bannerText, { color: theme.accentSecondary }]}>{statusBanner}</Text>
+        {/* Live Visualizer */}
+        {showVisualizer && (
+          <View style={styles.vizContainer}>
+            <ReactiveVisualizer isPlaying={playback.isPlaying} theme={theme} height={38} />
           </View>
         )}
 
-        {/* Modular Theme & UI Customizer Drawer */}
-        {showCustomizer && (
-          <View style={[styles.card, cardStyle]}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-              PLAYER SKINS (ONE-TIME PRO UNLOCK)
+        {/* Track Title & Scanned Metadata */}
+        <View style={styles.metaBlock}>
+          <Text
+            style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
+            numberOfLines={1}
+          >
+            {currentTrack?.title ?? 'No Track Loaded'}
+          </Text>
+          <Text
+            style={[styles.trackSub, { color: theme.textMuted, fontFamily: theme.fontFamily }]}
+            numberOfLines={1}
+          >
+            {currentTrack
+              ? `${currentTrack.artist} — ${currentTrack.album}`
+              : 'Pick a song from Library'}
+          </Text>
+          {metaLine ? (
+            <Text style={[styles.metaCodec, { color: theme.accent }]}>{metaLine}</Text>
+          ) : null}
+        </View>
+
+        {/* Interactive Scrubber */}
+        <View style={styles.seekBlock}>
+          <StudioSeekbar
+            positionMs={playback.positionMs}
+            durationMs={activeDurationMs}
+            styleMode={seekbarStyle}
+            theme={theme}
+            onSeek={handleSeek}
+          />
+          <View style={styles.timeRow}>
+            <Text style={[styles.timeText, { color: theme.textMuted }]}>
+              {formatTime(playback.positionMs)}
             </Text>
-            <View style={styles.chipRow}>
+            <Text style={[styles.timeText, { color: theme.textMuted }]}>
+              {formatTime(activeDurationMs)}
+            </Text>
+          </View>
+        </View>
+
+        {/* Primary Transport Dock */}
+        <View style={styles.transportRow}>
+          <Pressable onPress={() => setShuffleOn((s) => !s)} style={styles.sideControl}>
+            <Text style={[styles.sideIcon, { color: shuffleOn ? theme.accent : theme.textMuted }]}>
+              ⇄
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => audioEngine.skipPrevious().then(syncState)}
+            style={[styles.skipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+          >
+            <Text style={[styles.skipIcon, { color: theme.text }]}>⏮</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleTogglePlay}
+            style={[styles.playFab, { backgroundColor: theme.accent }]}
+          >
+            <Text style={[styles.playFabIcon, { color: playTextColor }]}>
+              {playback.isPlaying ? '❚❚' : '▶'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => audioEngine.skipNext().then(syncState)}
+            style={[styles.skipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+          >
+            <Text style={[styles.skipIcon, { color: theme.text }]}>⏭</Text>
+          </Pressable>
+
+          <Pressable onPress={handleCycleRepeat} style={styles.sideControl}>
+            <Text style={[styles.sideIcon, { color: repeatMode > 0 ? theme.accent : theme.textMuted }]}>
+              {repeatMode === 1 ? '↻1' : '↻'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Bottom Quick-Action Strip */}
+        <View
+          style={[
+            styles.quickBar,
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+              borderStyle: theme.borderStyle,
+              borderRadius: theme.radius,
+            },
+          ]}
+        >
+          <Pressable onPress={() => router.push('/dsp')} style={styles.quickItem}>
+            <Text style={[styles.quickLabel, { color: theme.text, fontFamily: theme.fontFamily }]}>
+              EQ & DSP
+            </Text>
+          </Pressable>
+          <View style={[styles.quickDivider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={() => setShowInlineLyrics((v) => !v)}
+            onLongPress={() => router.push('/lyrics')}
+            style={styles.quickItem}
+          >
+            <Text
+              style={[
+                styles.quickLabel,
+                { color: showInlineLyrics ? theme.accent : theme.text, fontFamily: theme.fontFamily },
+              ]}
+            >
+              {showInlineLyrics ? 'Artwork' : 'Lyrics'}
+            </Text>
+          </Pressable>
+          <View style={[styles.quickDivider, { backgroundColor: theme.border }]} />
+          <Pressable onPress={() => router.push('/library')} style={styles.quickItem}>
+            <Text style={[styles.quickLabel, { color: theme.text, fontFamily: theme.fontFamily }]}>
+              Library
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Audio Info Signal-Chain Modal */}
+      <Modal
+        visible={showAudioInfoModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowAudioInfoModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowAudioInfoModal(false)}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border, borderRadius: theme.radius },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Signal Chain & Metadata</Text>
+            <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>1. SOURCE FILE</Text>
+              <Text style={[styles.chainVal, { color: theme.text }]}>
+                {audioInfo
+                  ? `${audioInfo.sourceSampleRateHz / 1000} kHz • ${audioInfo.sourceBitDepth}-bit PCM`
+                  : 'Waiting for decoder...'}
+              </Text>
+              {metaLine ? (
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>{metaLine}</Text>
+              ) : null}
+            </View>
+            <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>2. LOKDIN DSP ENGINE</Text>
+              <Text style={[styles.chainVal, { color: theme.accent }]}>
+                64-bit Float • Lock-Free Oboe Ring Buffer
+              </Text>
+            </View>
+            <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>3. HARDWARE OUTPUT</Text>
+              <Text style={[styles.chainVal, { color: theme.text }]}>
+                {audioInfo
+                  ? `${audioInfo.deviceName} (${audioInfo.audioApi}) • ${audioInfo.outputSampleRateHz / 1000} kHz / ${audioInfo.outputBitDepth}-bit`
+                  : 'Android Oboe'}
+              </Text>
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Skins & Layout Bottom Sheet */}
+      <Modal
+        visible={showSkinsModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowSkinsModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowSkinsModal(false)}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border, borderRadius: theme.radius },
+            ]}
+          >
+            <View style={styles.timeRow}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>Skins & Layout</Text>
+              <Pressable onPress={() => setIsProUnlocked((v) => !v)}>
+                <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 12 }}>
+                  {isProUnlocked ? 'PRO ACTIVE' : 'UNLOCK PRO'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.chipGrid}>
               {(Object.keys(THEMES) as ThemeId[]).map((id) => {
                 const t = THEMES[id];
                 const active = id === themeId;
@@ -278,14 +500,20 @@ export default function LokdinMainScreen() {
                     key={id}
                     onPress={() => handleSelectTheme(id)}
                     style={[
-                      styles.chip,
+                      styles.skinChip,
                       {
                         backgroundColor: active ? theme.accent : theme.surfaceAlt,
                         borderColor: theme.border,
                       },
                     ]}
                   >
-                    <Text style={[styles.chipText, { color: active ? '#051B11' : theme.text }]}>
+                    <Text
+                      style={{
+                        color: active ? playTextColor : theme.text,
+                        fontWeight: '700',
+                        fontSize: 12,
+                      }}
+                    >
                       {t.name} {t.isPro ? '★' : ''}
                     </Text>
                   </Pressable>
@@ -293,378 +521,152 @@ export default function LokdinMainScreen() {
               })}
             </View>
 
-            <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 6 }]}>
-              MODULAR UI BLOCKS (TOGGLE ANYTHING ON/OFF)
-            </Text>
-            <View style={styles.chipRow}>
-              {(
-                [
-                  ['showVisualizer', 'Visualizer'],
-                  ['showAudioInfo', 'Audio Info'],
-                  ['showEqRack', 'EQ Rack'],
-                  ['showToneKnobs', 'Bass/Treble Knobs'],
-                  ['showLibrary', 'Quick Tracks'],
-                ] as [keyof UiModuleConfig, string][]
-              ).map(([key, label]) => (
-                <Pressable
-                  key={key}
-                  onPress={() => handleToggleModule(key)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: uiModules[key] ? theme.accentSecondary : theme.surfaceAlt,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.chipText, { color: uiModules[key] ? '#FFFFFF' : theme.text }]}>
-                    {uiModules[key] ? '✓ ' : '+ '}
-                    {label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        )}
-
-        {/* Core Now Playing Card */}
-        <View style={[styles.card, cardStyle]}>
-          <View style={styles.nowPlayingRow}>
-            <View
-              style={[
-                styles.albumDisc,
-                {
-                  backgroundColor: theme.surfaceAlt,
-                  borderColor: theme.accent,
-                  borderStyle: theme.borderStyle,
-                },
-              ]}
-            >
-              <View style={[styles.albumHole, { backgroundColor: theme.bg, borderColor: theme.border }]} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]} numberOfLines={1}>
-                {currentTrack?.title ?? 'No Track'}
-              </Text>
-              <Text style={[styles.trackMeta, { color: theme.textMuted, fontFamily: theme.fontFamily }]} numberOfLines={1}>
-                {currentTrack
-                  ? `${currentTrack.artist} • ${currentTrack.album}`
-                  : 'Select a track from Library'}
-              </Text>
-            </View>
-          </View>
-
-          {uiModules.showVisualizer && (
-            <SpectrumVisualizer isPlaying={playback.isPlaying} theme={theme} />
-          )}
-
-          {/* Scrubber */}
-          <View style={[styles.progressTrack, { backgroundColor: theme.knobTrack }]}>
-            <View style={[styles.progressFill, { width: `${progressPct}%`, backgroundColor: theme.accent }]} />
-          </View>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(playback.positionMs)}</Text>
-            <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(activeDurationMs)}</Text>
-          </View>
-
-          {/* Transport */}
-          <View style={styles.controlsRow}>
-            <Pressable
-              onPress={() => audioEngine.seekTo(Math.max(0, playback.positionMs - 10000))}
-              style={[styles.ctrlBtn, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
-            >
-              <Text style={[styles.ctrlText, { color: theme.text }]}>-10s</Text>
-            </Pressable>
-            <Pressable
-              onPress={handleTogglePlay}
-              style={[styles.playBtn, { backgroundColor: theme.accent }]}
-            >
-              <Text style={styles.playBtnText}>{playback.isPlaying ? 'PAUSE' : 'PLAY'}</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => audioEngine.seekTo(Math.min(activeDurationMs, playback.positionMs + 10000))}
-              style={[styles.ctrlBtn, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
-            >
-              <Text style={[styles.ctrlText, { color: theme.text }]}>+10s</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Honest Audio Info Signal Chain */}
-        {uiModules.showAudioInfo && audioInfo && (
-          <View style={[styles.card, cardStyle]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                {audioInfo.audioApi.toUpperCase()} • {eqEnabled ? 'EQ' : 'FLAT'} • {limiterEnabled ? 'LMT' : 'NO-LMT'}
-              </Text>
-              <Text style={[styles.mono, { color: audioInfo.isResampled ? theme.accentSecondary : theme.accent }]}>
-                {audioInfo.isResampled ? 'RESAMPLED' : 'BIT-PERFECT'} ({audioInfo.outputSampleRateHz / 1000} kHz)
-              </Text>
-            </View>
-            <Text style={[styles.mono, { color: theme.textMuted, fontSize: 12 }]}>
-              {audioInfo.deviceName} • {audioInfo.sourceSampleRateHz / 1000}kHz/{audioInfo.sourceBitDepth}b →{' '}
-              {audioInfo.outputSampleRateHz / 1000}kHz/{audioInfo.outputBitDepth}b
-            </Text>
-          </View>
-        )}
-
-        {/* Poweramp-Style EQ Rack */}
-        {uiModules.showEqRack && (
-          <View style={[styles.card, cardStyle]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>64-BIT DSP RACK</Text>
-              <View style={styles.chipRow}>
-                <Pressable
-                  onPress={() => setEqMode('graphic')}
-                  style={[
-                    styles.miniChip,
-                    { backgroundColor: eqMode === 'graphic' ? theme.accent : theme.surfaceAlt },
-                  ]}
-                >
-                  <Text style={[styles.miniChipText, { color: eqMode === 'graphic' ? '#051B11' : theme.text }]}>
-                    GRAPHIC
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    if (!isProUnlocked) {
-                      setStatusBanner('Parametric 64-band EQ requires Lock-In Pro. Tap FREE above to preview!');
-                      return;
-                    }
-                    setEqMode('parametric');
-                  }}
-                  style={[
-                    styles.miniChip,
-                    { backgroundColor: eqMode === 'parametric' ? theme.accent : theme.surfaceAlt },
-                  ]}
-                >
-                  <Text style={[styles.miniChipText, { color: eqMode === 'parametric' ? '#051B11' : theme.text }]}>
-                    PARAMETRIC ★
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {eqMode === 'graphic' ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.faderRow}>
-                <VerticalFader
-                  label="Pre"
-                  valueDb={preampDb}
-                  minDb={-24}
-                  maxDb={24}
-                  accentColor={theme.accentSecondary}
-                  theme={theme}
-                  onChange={handlePreampChange}
-                />
-                {GRAPHIC_LABELS.map((freq, idx) => (
-                  <VerticalFader
-                    key={freq}
-                    label={freq}
-                    valueDb={graphicBands[idx]}
-                    accentColor={theme.accent}
-                    theme={theme}
-                    onChange={(v) => handleBandChange(idx, v)}
-                  />
-                ))}
-              </ScrollView>
-            ) : (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.paramRow}>
-                {paramBands.map((band, i) => (
-                  <View
-                    key={band.id}
-                    style={[
-                      styles.paramCard,
-                      { backgroundColor: band.color, borderRadius: theme.radius },
-                    ]}
-                  >
-                    <Text style={styles.paramHeader}>
-                      {band.label} • {band.channel}
-                    </Text>
-                    <Text style={styles.paramMeta}>
-                      Freq: {band.freq} Hz | Q: {band.q}
-                    </Text>
-                    <VerticalFader
-                      label="Gain"
-                      valueDb={band.gain}
-                      accentColor="#FBBF24"
-                      theme={THEMES.obsidian}
-                      onChange={(nextGain) => {
-                        setParamBands((prev) =>
-                          prev.map((b, idx) => (idx === i ? { ...b, gain: nextGain } : b))
-                        );
-                        audioEngine.updateBand({
-                          index: i,
-                          type: 'peaking',
-                          freqHz: band.freq,
-                          gainDb: nextGain,
-                          q: band.q,
-                          enabled: eqEnabled,
-                          channel: 'lr',
-                        });
-                      }}
-                    />
-                  </View>
-                ))}
-              </ScrollView>
-            )}
-
-            {/* Equ / Tone / Limit Strip */}
-            <View style={styles.dspToggleRow}>
+            <View style={styles.chipGrid}>
               <Pressable
-                onPress={() => {
-                  const next = !eqEnabled;
-                  setEqEnabled(next);
-                  graphicBands.forEach((gainDb, idx) =>
-                    audioEngine.updateBand({
-                      index: idx,
-                      type: 'peaking',
-                      freqHz: GRAPHIC_FREQS_HZ[idx],
-                      gainDb,
-                      q: 1.4,
-                      enabled: next,
-                      channel: 'lr',
-                    })
-                  );
-                }}
+                onPress={() => setShowVisualizer((v) => !v)}
                 style={[
-                  styles.dspToggleBtn,
-                  { backgroundColor: eqEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
+                  styles.skinChip,
+                  {
+                    backgroundColor: showVisualizer ? theme.accentSecondary : theme.surfaceAlt,
+                    borderColor: theme.border,
+                  },
                 ]}
               >
-                <Text style={[styles.dspToggleText, { color: eqEnabled ? '#051B11' : theme.text }]}>Equ</Text>
+                <Text style={{ color: showVisualizer ? '#FFF' : theme.text, fontWeight: '700', fontSize: 12 }}>
+                  Visualizer: {showVisualizer ? 'ON' : 'OFF'}
+                </Text>
               </Pressable>
 
               <Pressable
-                onPress={() => {
-                  const next = !toneEnabled;
-                  setToneEnabled(next);
-                  audioEngine.setToneBass({ freqHz: 90, gainDb: ((bassPct - 50) / 50) * 12, q: 0.7, enabled: next });
-                  audioEngine.setToneTreble({ freqHz: 8500, gainDb: ((treblePct - 50) / 50) * 12, q: 0.7, enabled: next });
-                }}
+                onPress={() =>
+                  setSeekbarStyle((s) => (s === 'waveform' ? 'classic' : 'waveform'))
+                }
                 style={[
-                  styles.dspToggleBtn,
-                  { backgroundColor: toneEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
+                  styles.skinChip,
+                  { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
                 ]}
               >
-                <Text style={[styles.dspToggleText, { color: toneEnabled ? '#051B11' : theme.text }]}>Tone</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => {
-                  const next = !limiterEnabled;
-                  setLimiterEnabled(next);
-                  audioEngine.setLimiterEnabled(next);
-                }}
-                style={[
-                  styles.dspToggleBtn,
-                  { backgroundColor: limiterEnabled ? theme.accent : theme.surfaceAlt, borderColor: theme.border },
-                ]}
-              >
-                <Text style={[styles.dspToggleText, { color: limiterEnabled ? '#051B11' : theme.text }]}>Limit</Text>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
+                  Seekbar: {seekbarStyle.toUpperCase()}
+                </Text>
               </Pressable>
             </View>
           </View>
-        )}
-
-        {/* Rotary Bass & Treble Knobs */}
-        {uiModules.showToneKnobs && (
-          <View style={[styles.card, cardStyle]}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>TONE KNOBS</Text>
-            <View style={styles.knobRow}>
-              <RotaryKnob
-                label="BASS"
-                value={bassPct}
-                color={theme.accentSecondary}
-                theme={theme}
-                onChange={handleBassChange}
-              />
-              <RotaryKnob
-                label="TREBLE"
-                value={treblePct}
-                color={theme.accent}
-                theme={theme}
-                onChange={handleTrebleChange}
-              />
-            </View>
-          </View>
-        )}
-
-        {/* Quick Demo Tracks */}
-        {uiModules.showLibrary && (
-          <View style={[styles.card, cardStyle]}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>QUICK DEMO TRACKS</Text>
-            {MOCK_TRACKS.map((track) => {
-              const active = currentTrack?.uri === track.uri;
-              return (
-                <Pressable
-                  key={track.uri}
-                  onPress={() => handleSelectMockTrack(track)}
-                  style={[
-                    styles.trackRow,
-                    active && { backgroundColor: theme.surfaceAlt, borderColor: theme.accent, borderWidth: 1 },
-                  ]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.trackRowTitle, { color: theme.text, fontFamily: theme.fontFamily }]}>
-                      {track.title}
-                    </Text>
-                    <Text style={[styles.trackRowSub, { color: theme.textMuted }]}>
-                      {track.artist} • {track.format} {track.sampleRateHz / 1000}kHz/{track.bitDepth}b
-                    </Text>
-                  </View>
-                  <Text style={[styles.mono, { color: theme.textMuted }]}>{formatTime(track.durationMs)}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
-      </ScrollView>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  container: { padding: 18, gap: 14, maxWidth: 680, width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  brand: { fontSize: 22, fontWeight: '900', letterSpacing: 3 },
-  subBrand: { fontSize: 10, fontWeight: '700', letterSpacing: 1.5, marginTop: 2 },
-  headerActions: { flexDirection: 'row', gap: 8 },
-  pillBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
-  pillText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
-  banner: { padding: 10, borderRadius: 8, borderWidth: 1 },
-  bannerText: { fontSize: 12, fontWeight: '600' },
-  card: { padding: 16, gap: 12 },
-  sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 1.2 },
-  nowPlayingRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  albumDisc: { width: 64, height: 64, borderRadius: 32, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  albumHole: { width: 16, height: 16, borderRadius: 8, borderWidth: 1 },
-  trackTitle: { fontSize: 18, fontWeight: '800' },
-  trackMeta: { fontSize: 13, marginTop: 2 },
-  progressTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
-  progressFill: { height: '100%' },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  controlsRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 16 },
-  ctrlBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 10, borderWidth: 1 },
-  ctrlText: { fontWeight: '700' },
-  playBtn: { paddingVertical: 12, paddingHorizontal: 34, borderRadius: 999 },
-  playBtnText: { color: '#051B11', fontWeight: '900', letterSpacing: 1 },
-  mono: { fontSize: 12, fontFamily: 'monospace' },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1 },
-  chipText: { fontSize: 12, fontWeight: '700' },
-  miniChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 },
-  miniChipText: { fontSize: 10, fontWeight: '800' },
-  faderRow: { gap: 8, paddingVertical: 6 },
-  paramRow: { gap: 12, paddingVertical: 6 },
-  paramCard: { width: 170, padding: 12, alignItems: 'center', gap: 6 },
-  paramHeader: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  paramMeta: { color: '#D1D5DB', fontSize: 11, fontFamily: 'monospace' },
-  dspToggleRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
-  dspToggleBtn: { flex: 1, paddingVertical: 9, borderRadius: 8, borderWidth: 1, alignItems: 'center' },
-  dspToggleText: { fontSize: 12, fontWeight: '800' },
-  knobRow: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 6 },
-  trackRow: { flexDirection: 'row', alignItems: 'center', padding: 10, borderRadius: 10, gap: 10 },
-  trackRowTitle: { fontSize: 14, fontWeight: '700' },
-  trackRowSub: { fontSize: 12, marginTop: 2 },
+  screen: {
+    flex: 1,
+    paddingHorizontal: 22,
+    paddingTop: 10,
+    paddingBottom: 16,
+    justifyContent: 'space-between',
+    maxWidth: 520,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  badgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  badgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  artStage: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    flex: 1,
+    maxHeight: 280,
+    marginVertical: 6,
+  },
+  artFrame: {
+    width: 252,
+    height: 252,
+    padding: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lyricsBox: {
+    width: '100%',
+    height: 252,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  emptyLyrics: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    padding: 20,
+  },
+  vizContainer: { marginBottom: 2 },
+  metaBlock: { alignItems: 'center', gap: 3, paddingHorizontal: 8 },
+  trackTitle: { fontSize: 21, fontWeight: '900', textAlign: 'center' },
+  trackSub: { fontSize: 13, fontWeight: '600', textAlign: 'center' },
+  metaCodec: { fontSize: 10, fontWeight: '800', letterSpacing: 1, marginTop: 2 },
+  seekBlock: { gap: 2 },
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  timeText: { fontSize: 11, fontFamily: 'monospace', fontWeight: '700' },
+  transportRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+    marginVertical: 4,
+  },
+  sideControl: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  sideIcon: { fontSize: 18, fontWeight: '800' },
+  skipBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipIcon: { fontSize: 18, fontWeight: '800' },
+  playFab: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playFabIcon: { fontSize: 26, fontWeight: '900' },
+  quickBar: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    height: 44,
+    alignItems: 'center',
+  },
+  quickItem: { flex: 1, alignItems: 'center', justifyContent: 'center', height: '100%' },
+  quickLabel: { fontSize: 12, fontWeight: '800', letterSpacing: 0.5 },
+  quickDivider: { width: 1, height: 20 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'flex-end',
+    padding: 16,
+  },
+  modalCard: { borderWidth: 1, padding: 18, gap: 12 },
+  modalTitle: { fontSize: 17, fontWeight: '900' },
+  chainNode: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 3 },
+  chainLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
+  chainVal: { fontSize: 13, fontWeight: '700' },
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  skinChip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
 });

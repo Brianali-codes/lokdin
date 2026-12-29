@@ -15,16 +15,17 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
     @Volatile var sourceBitDepth: Int = 16
         private set
 
-    // User-configurable output engine options (0=Auto, 1=AAudio, 2=OpenSL ES)
-    @Volatile var preferredAudioApi: Int = 0
+    @Volatile var preferredAudioApi: Int = 0        // 0=Auto, 1=AAudio, 2=OpenSLES
     @Volatile var preferredExclusive: Boolean = false
     @Volatile var bufferBurstMultiplier: Int = 2
+    @Volatile var hiResRateMatch: Boolean = true
 
-    private var floatScratch = FloatArray(4096)
+    private var floatScratch = FloatArray(8192)
 
     fun restartOutputStream() {
+        val targetRate = if (hiResRateMatch) sourceSampleRateHz else 0
         LokdinNativeBridge.nativeStartWithOptions(
-            sourceSampleRateHz,
+            targetRate,
             preferredAudioApi,
             preferredExclusive,
             bufferBurstMultiplier
@@ -39,13 +40,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
             C.ENCODING_PCM_32BIT -> 32
             else -> 16
         }
-
-        LokdinNativeBridge.nativeStartWithOptions(
-            inputAudioFormat.sampleRate,
-            preferredAudioApi,
-            preferredExclusive,
-            bufferBurstMultiplier
-        )
+        restartOutputStream()
         return inputAudioFormat
     }
 
@@ -53,37 +48,22 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val channels = inputAudioFormat.channelCount
+        val channels = maxOf(1, inputAudioFormat.channelCount)
         val encoding = inputAudioFormat.encoding
 
         when (encoding) {
             C.ENCODING_PCM_16BIT -> {
                 val sampleCount = remaining / 2
-                val stereoSamples = if (channels == 1) sampleCount * 2 else sampleCount
+                val stereoSamples = if (channels == 1) sampleCount * 2 else (sampleCount / channels) * 2
                 ensureScratch(stereoSamples)
                 var outIdx = 0
                 for (i in 0 until sampleCount) {
                     val f = inputBuffer.short.toFloat() / 32768.0f
+                    val ch = i % channels
                     if (channels == 1) {
                         floatScratch[outIdx++] = f
                         floatScratch[outIdx++] = f
-                    } else if (i % channels < 2) {
-                        floatScratch[outIdx++] = f
-                    }
-                }
-                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
-            }
-            C.ENCODING_PCM_FLOAT -> {
-                val sampleCount = remaining / 4
-                val stereoSamples = if (channels == 1) sampleCount * 2 else sampleCount
-                ensureScratch(stereoSamples)
-                var outIdx = 0
-                for (i in 0 until sampleCount) {
-                    val f = inputBuffer.float
-                    if (channels == 1) {
-                        floatScratch[outIdx++] = f
-                        floatScratch[outIdx++] = f
-                    } else if (i % channels < 2) {
+                    } else if (ch < 2) {
                         floatScratch[outIdx++] = f
                     }
                 }
@@ -91,19 +71,20 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
             }
             C.ENCODING_PCM_24BIT -> {
                 val sampleCount = remaining / 3
-                val stereoSamples = if (channels == 1) sampleCount * 2 else sampleCount
+                val stereoSamples = if (channels == 1) sampleCount * 2 else (sampleCount / channels) * 2
                 ensureScratch(stereoSamples)
                 var outIdx = 0
                 for (i in 0 until sampleCount) {
                     val b0 = inputBuffer.get().toInt() and 0xFF
                     val b1 = inputBuffer.get().toInt() and 0xFF
-                    val b2 = inputBuffer.get().toInt() // signed MSB
+                    val b2 = inputBuffer.get().toInt() // sign-extended MSB
                     val pcm24 = (b2 shl 16) or (b1 shl 8) or b0
                     val f = pcm24.toFloat() / 8388608.0f
+                    val ch = i % channels
                     if (channels == 1) {
                         floatScratch[outIdx++] = f
                         floatScratch[outIdx++] = f
-                    } else if (i % channels < 2) {
+                    } else if (ch < 2) {
                         floatScratch[outIdx++] = f
                     }
                 }
@@ -111,15 +92,33 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
             }
             C.ENCODING_PCM_32BIT -> {
                 val sampleCount = remaining / 4
-                val stereoSamples = if (channels == 1) sampleCount * 2 else sampleCount
+                val stereoSamples = if (channels == 1) sampleCount * 2 else (sampleCount / channels) * 2
                 ensureScratch(stereoSamples)
                 var outIdx = 0
                 for (i in 0 until sampleCount) {
                     val f = inputBuffer.int.toFloat() / 2147483648.0f
+                    val ch = i % channels
                     if (channels == 1) {
                         floatScratch[outIdx++] = f
                         floatScratch[outIdx++] = f
-                    } else if (i % channels < 2) {
+                    } else if (ch < 2) {
+                        floatScratch[outIdx++] = f
+                    }
+                }
+                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
+            }
+            C.ENCODING_PCM_FLOAT -> {
+                val sampleCount = remaining / 4
+                val stereoSamples = if (channels == 1) sampleCount * 2 else (sampleCount / channels) * 2
+                ensureScratch(stereoSamples)
+                var outIdx = 0
+                for (i in 0 until sampleCount) {
+                    val f = inputBuffer.float
+                    val ch = i % channels
+                    if (channels == 1) {
+                        floatScratch[outIdx++] = f
+                        floatScratch[outIdx++] = f
+                    } else if (ch < 2) {
                         floatScratch[outIdx++] = f
                     }
                 }
@@ -130,7 +129,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        // Output silence downstream so Media3 keeps clock, gapless stitching, and seeking accurate
+        // Output silence downstream so Media3 keeps clock & seeking accurate without double-playing
         val outBuf = replaceOutputBuffer(remaining)
         for (i in 0 until remaining) {
             outBuf.put(0.toByte())

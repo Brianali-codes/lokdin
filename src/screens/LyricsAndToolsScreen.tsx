@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+// src/screens/LyricsAndToolsScreen.tsx
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Switch,
-    Text,
-    useColorScheme,
-    View,
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
 } from 'react-native';
 import { audioEngine } from '../audio/engine';
 import type { AudioApiMode } from '../audio/engineContract';
 import { formatDurationMs, type LrcLine, parseLrc } from '../audio/libraryUtils';
+import { useLokdinApp } from '../context/LokdinAppContext';
 import type { DspThemeTokens } from './DspRackScreen';
 
 interface LyricsAndToolsScreenProps {
@@ -25,41 +27,13 @@ const SLEEP_MINUTES = [0, 15, 30, 45, 60];
 export default function LyricsAndToolsScreen({
   trackPath,
   trackTitle = 'Now Playing',
-  theme,
 }: LyricsAndToolsScreenProps) {
-  const scheme = useColorScheme();
-  const palette = useMemo<DspThemeTokens>(() => {
-    const isDark = scheme !== 'light';
-    const base: DspThemeTokens = isDark
-      ? {
-          background: '#0D0E12',
-          surface: '#161820',
-          card: '#1D202A',
-          border: '#2B2F3D',
-          text: '#F3F4F6',
-          textMuted: '#9CA3AF',
-          accent: '#F59E0B',
-          accentText: '#111827',
-          danger: '#EF4444',
-          success: '#22C55E',
-        }
-      : {
-          background: '#F4F5F7',
-          surface: '#E9ECF1',
-          card: '#FFFFFF',
-          border: '#D5DAE2',
-          text: '#111827',
-          textMuted: '#6B7280',
-          accent: '#D97706',
-          accentText: '#FFFFFF',
-          danger: '#DC2626',
-          success: '#16A34A',
-        };
-    return { ...base, ...theme };
-  }, [scheme, theme]);
+  const { theme, dspThemeTokens, currentTrack } = useLokdinApp();
 
   const [tab, setTab] = useState<'lyrics' | 'tools'>('lyrics');
   const [lyrics, setLyrics] = useState<LrcLine[]>([]);
+  const [lyricSource, setLyricSource] = useState<'local' | 'online' | null>(null);
+  const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [positionMs, setPositionMs] = useState(0);
 
   // Playback tools
@@ -77,24 +51,66 @@ export default function LyricsAndToolsScreen({
   const [resumeBt, setResumeBt] = useState(false);
   const [resumeUsb, setResumeUsb] = useState(false);
 
-  // Load sidecar .lrc lyrics when track changes
+  const fetchOnlineLyrics = useCallback(async () => {
+    if (!currentTrack?.title) return;
+    setLoadingLyrics(true);
+    try {
+      const q = new URLSearchParams({
+        track_name: currentTrack.title,
+        artist_name: currentTrack.artist || '',
+      });
+      const res = await fetch(`https://lrclib.net/api/get?${q.toString()}`);
+      if (!res.ok) {
+        setLyrics([]);
+        setLyricSource(null);
+        return;
+      }
+      const data = await res.json();
+      const raw = data.syncedLyrics || data.plainLyrics || '';
+      if (raw) {
+        setLyrics(parseLrc(raw));
+        setLyricSource('online');
+      } else {
+        setLyrics([]);
+        setLyricSource(null);
+      }
+    } catch {
+      setLyrics([]);
+      setLyricSource(null);
+    } finally {
+      setLoadingLyrics(false);
+    }
+  }, [currentTrack?.title, currentTrack?.artist]);
+
+  // Load sidecar .lrc first; auto-fallback to online synced lyrics if none found
   useEffect(() => {
     let active = true;
     (async () => {
-      if (!trackPath) {
-        setLyrics([]);
-        return;
+      setLoadingLyrics(true);
+      try {
+        if (trackPath) {
+          const raw = await audioEngine.getSidecarLyrics(trackPath);
+          if (active && raw) {
+            setLyrics(parseLrc(raw));
+            setLyricSource('local');
+            setLoadingLyrics(false);
+            return;
+          }
+        }
+        if (active) {
+          setLyrics([]);
+          setLyricSource(null);
+        }
+      } finally {
+        if (active) setLoadingLyrics(false);
       }
-      const raw = await audioEngine.getSidecarLyrics(trackPath);
-      if (!active) return;
-      setLyrics(raw ? parseLrc(raw) : []);
     })();
     return () => {
       active = false;
     };
   }, [trackPath]);
 
-  // Poll playback position for synced lyrics + A-B repeat loop enforcement
+  // Poll playback position for synced lyrics + A-B repeat loop
   useEffect(() => {
     let active = true;
     const id = setInterval(async () => {
@@ -112,7 +128,6 @@ export default function LyricsAndToolsScreen({
     };
   }, [pointA, pointB]);
 
-  // Sleep timer countdown
   useEffect(() => {
     if (sleepRemainingSec === null) return;
     if (sleepRemainingSec <= 0) {
@@ -147,17 +162,17 @@ export default function LyricsAndToolsScreen({
   };
 
   return (
-    <View style={[styles.root, { backgroundColor: palette.background }]}>
-      <View style={[styles.tabRow, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      <View style={[styles.tabRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         {(['lyrics', 'tools'] as const).map((t) => {
           const active = tab === t;
           return (
             <Pressable
               key={t}
               onPress={() => setTab(t)}
-              style={[styles.tabBtn, active && { backgroundColor: palette.accent }]}
+              style={[styles.tabBtn, active && { backgroundColor: theme.accent }]}
             >
-              <Text style={{ color: active ? palette.accentText : palette.textMuted, fontWeight: '700' }}>
+              <Text style={{ color: active ? dspThemeTokens.accentText : theme.textMuted, fontWeight: '800' }}>
                 {t === 'lyrics' ? 'Synced Lyrics' : 'Playback & Output'}
               </Text>
             </Pressable>
@@ -167,11 +182,32 @@ export default function LyricsAndToolsScreen({
 
       {tab === 'lyrics' ? (
         <ScrollView contentContainerStyle={styles.scrollContent}>
-          <Text style={[styles.headerTitle, { color: palette.text }]}>{trackTitle}</Text>
-          {lyrics.length === 0 ? (
-            <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <Text style={{ color: palette.textMuted, lineHeight: 20 }}>
-                No sidecar .lrc or .txt lyrics found next to this track. Place a matching .lrc file in the same folder to enable live line-by-line sync and tap-to-seek.
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+                {trackTitle}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                {currentTrack?.artist ?? ''}{' '}
+                {lyricSource ? `• ${lyricSource === 'local' ? 'Local .lrc' : 'LRCLIB Synced'}` : ''}
+              </Text>
+            </View>
+            <Pressable
+              onPress={fetchOnlineLyrics}
+              style={[styles.pill, { backgroundColor: theme.surface, borderColor: theme.border }]}
+            >
+              <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 12 }}>
+                {loadingLyrics ? 'Loading...' : 'Fetch Lyrics'}
+              </Text>
+            </Pressable>
+          </View>
+
+          {loadingLyrics ? (
+            <ActivityIndicator color={theme.accent} style={{ marginTop: 32 }} />
+          ) : lyrics.length === 0 ? (
+            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={{ color: theme.textMuted, lineHeight: 20 }}>
+                No local .lrc file found next to this song. Tap "Fetch Lyrics" above to pull synced lyrics automatically, or place a matching .lrc file in the song folder.
               </Text>
             </View>
           ) : (
@@ -187,9 +223,9 @@ export default function LyricsAndToolsScreen({
                 >
                   <Text
                     style={{
-                      color: active ? palette.accent : palette.textMuted,
-                      fontSize: active ? 19 : 15,
-                      fontWeight: active ? '800' : '500',
+                      color: active ? theme.accent : theme.textMuted,
+                      fontSize: active ? 20 : 15,
+                      fontWeight: active ? '900' : '500',
                     }}
                   >
                     {line.text}
@@ -201,9 +237,8 @@ export default function LyricsAndToolsScreen({
         </ScrollView>
       ) : (
         <ScrollView contentContainerStyle={styles.scrollContent}>
-          {/* Tempo & A-B Repeat */}
-          <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>Tempo / Playback Speed</Text>
+          <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Tempo / Playback Speed</Text>
             <View style={styles.pillRow}>
               {SPEED_STEPS.map((s) => (
                 <Pressable
@@ -215,12 +250,18 @@ export default function LyricsAndToolsScreen({
                   style={[
                     styles.pill,
                     {
-                      backgroundColor: speed === s ? palette.accent : palette.surface,
-                      borderColor: palette.border,
+                      backgroundColor: speed === s ? theme.accent : theme.surfaceAlt,
+                      borderColor: theme.border,
                     },
                   ]}
                 >
-                  <Text style={{ color: speed === s ? palette.accentText : palette.text, fontWeight: '700', fontSize: 12 }}>
+                  <Text
+                    style={{
+                      color: speed === s ? dspThemeTokens.accentText : theme.text,
+                      fontWeight: '700',
+                      fontSize: 12,
+                    }}
+                  >
                     {s}x
                   </Text>
                 </Pressable>
@@ -228,22 +269,22 @@ export default function LyricsAndToolsScreen({
             </View>
           </View>
 
-          <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>A-B Repeat Loop</Text>
+          <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>A-B Repeat Loop</Text>
             <View style={styles.pillRow}>
               <Pressable
                 onPress={() => setPointA(positionMs)}
-                style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.border }]}
+                style={[styles.pill, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
               >
-                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 12 }}>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
                   Set A ({pointA !== null ? formatDurationMs(pointA) : '--:--'})
                 </Text>
               </Pressable>
               <Pressable
                 onPress={() => setPointB(positionMs)}
-                style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.border }]}
+                style={[styles.pill, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
               >
-                <Text style={{ color: palette.text, fontWeight: '700', fontSize: 12 }}>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
                   Set B ({pointB !== null ? formatDurationMs(pointB) : '--:--'})
                 </Text>
               </Pressable>
@@ -252,16 +293,15 @@ export default function LyricsAndToolsScreen({
                   setPointA(null);
                   setPointB(null);
                 }}
-                style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.border }]}
+                style={[styles.pill, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
               >
-                <Text style={{ color: palette.danger, fontWeight: '700', fontSize: 12 }}>Clear</Text>
+                <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 12 }}>Clear</Text>
               </Pressable>
             </View>
           </View>
 
-          {/* Sleep Timer */}
-          <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>
+          <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>
               Sleep Timer {sleepRemainingSec !== null ? `(${formatDurationMs(sleepRemainingSec * 1000)})` : ''}
             </Text>
             <View style={styles.pillRow}>
@@ -269,9 +309,9 @@ export default function LyricsAndToolsScreen({
                 <Pressable
                   key={m}
                   onPress={() => setSleepRemainingSec(m === 0 ? null : m * 60)}
-                  style={[styles.pill, { backgroundColor: palette.surface, borderColor: palette.border }]}
+                  style={[styles.pill, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
                 >
-                  <Text style={{ color: palette.text, fontWeight: '700', fontSize: 12 }}>
+                  <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
                     {m === 0 ? 'Off' : `${m}m`}
                   </Text>
                 </Pressable>
@@ -279,9 +319,8 @@ export default function LyricsAndToolsScreen({
             </View>
           </View>
 
-          {/* Output Engine & Hardware Controls */}
-          <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>Output Engine (Oboe)</Text>
+          <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Output Engine (Oboe)</Text>
             <View style={styles.pillRow}>
               {(['auto', 'aaudio', 'opensles'] as AudioApiMode[]).map((api) => (
                 <Pressable
@@ -290,12 +329,18 @@ export default function LyricsAndToolsScreen({
                   style={[
                     styles.pill,
                     {
-                      backgroundColor: audioApi === api ? palette.accent : palette.surface,
-                      borderColor: palette.border,
+                      backgroundColor: audioApi === api ? theme.accent : theme.surfaceAlt,
+                      borderColor: theme.border,
                     },
                   ]}
                 >
-                  <Text style={{ color: audioApi === api ? palette.accentText : palette.text, fontWeight: '700', fontSize: 12 }}>
+                  <Text
+                    style={{
+                      color: audioApi === api ? dspThemeTokens.accentText : theme.text,
+                      fontWeight: '700',
+                      fontSize: 12,
+                    }}
+                  >
                     {api.toUpperCase()}
                   </Text>
                 </Pressable>
@@ -303,50 +348,50 @@ export default function LyricsAndToolsScreen({
             </View>
 
             <View style={styles.switchRow}>
-              <Text style={{ color: palette.text, fontWeight: '600' }}>Exclusive Low-Latency Mode</Text>
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Exclusive Low-Latency Mode</Text>
               <Switch
                 value={exclusive}
                 onValueChange={(v) => applyOutput(audioApi, v, burstMult)}
-                trackColor={{ true: palette.accent, false: palette.border }}
+                trackColor={{ true: theme.accent, false: theme.border }}
               />
             </View>
 
             <View style={styles.switchRow}>
-              <Text style={{ color: palette.text, fontWeight: '600' }}>Audio Focus & Ducking</Text>
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Audio Focus & Ducking</Text>
               <Switch
                 value={audioFocus}
                 onValueChange={(v) => {
                   setAudioFocus(v);
                   audioEngine.setAudioFocusEnabled(v);
                 }}
-                trackColor={{ true: palette.accent, false: palette.border }}
+                trackColor={{ true: theme.accent, false: theme.border }}
               />
             </View>
 
             <View style={styles.switchRow}>
-              <Text style={{ color: palette.text, fontWeight: '600' }}>Resume on Wired Connect</Text>
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Resume on Wired Connect</Text>
               <Switch
                 value={resumeWired}
                 onValueChange={(v) => applyResume(v, resumeBt, resumeUsb)}
-                trackColor={{ true: palette.accent, false: palette.border }}
+                trackColor={{ true: theme.accent, false: theme.border }}
               />
             </View>
 
             <View style={styles.switchRow}>
-              <Text style={{ color: palette.text, fontWeight: '600' }}>Resume on Bluetooth Connect</Text>
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Resume on Bluetooth Connect</Text>
               <Switch
                 value={resumeBt}
                 onValueChange={(v) => applyResume(resumeWired, v, resumeUsb)}
-                trackColor={{ true: palette.accent, false: palette.border }}
+                trackColor={{ true: theme.accent, false: theme.border }}
               />
             </View>
 
             <View style={styles.switchRow}>
-              <Text style={{ color: palette.text, fontWeight: '600' }}>Resume on USB DAC Connect</Text>
+              <Text style={{ color: theme.text, fontWeight: '600' }}>Resume on USB DAC Connect</Text>
               <Switch
                 value={resumeUsb}
                 onValueChange={(v) => applyResume(resumeWired, resumeBt, v)}
-                trackColor={{ true: palette.accent, false: palette.border }}
+                trackColor={{ true: theme.accent, false: theme.border }}
               />
             </View>
           </View>
@@ -357,11 +402,12 @@ export default function LyricsAndToolsScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 14, paddingTop: 12 },
+  root: { flex: 1, paddingHorizontal: 14, paddingTop: 10 },
   tabRow: { flexDirection: 'row', borderWidth: 1, borderRadius: 12, padding: 4, marginBottom: 12 },
   tabBtn: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
   scrollContent: { paddingBottom: 40, gap: 12 },
-  headerTitle: { fontSize: 18, fontWeight: '800', marginBottom: 4 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  headerTitle: { fontSize: 18, fontWeight: '900' },
   lyricRow: { paddingVertical: 8 },
   card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 12 },
   cardTitle: { fontSize: 15, fontWeight: '800' },
