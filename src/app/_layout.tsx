@@ -1,5 +1,5 @@
 // src/app/_layout.tsx
-import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+type DockTabBarProps = { state: { index: number; routes: { name: string }[] }; navigation: { navigate: (name: string) => void } };
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { Home, Library, ListMusic, Search } from 'lucide-react-native';
@@ -91,7 +91,7 @@ const DockTabButton = memo(function DockTabButton({
 const SplitFloatingDock = memo(function SplitFloatingDock({
   state,
   navigation,
-}: BottomTabBarProps) {
+}: DockTabBarProps) {
   const { theme } = useLokdinApp();
   const insets = useSafeAreaInsets();
   const activeRouteName = state.routes[state.index]?.name ?? 'index';
