@@ -5,7 +5,7 @@
 namespace lokdin {
 
 bool LokdinDspEngine::start(int32_t requestedSampleRate) {
-    return startWithOptions(requestedSampleRate, 0, false, 2);
+    return startWithOptions(requestedSampleRate, 0, false, 4);
 }
 
 bool LokdinDspEngine::startWithOptions(
@@ -14,15 +14,28 @@ bool LokdinDspEngine::startWithOptions(
     bool exclusive,
     int32_t bufferBurstMultiplier
 ) {
-    stop();
+    std::lock_guard<std::mutex> lock(streamMutex_);
+
+    lastReqSampleRate_.store(requestedSampleRate, std::memory_order_relaxed);
+    lastAudioApi_.store(audioApi, std::memory_order_relaxed);
+    lastExclusive_.store(exclusive, std::memory_order_relaxed);
+    lastBurstMult_.store(bufferBurstMultiplier, std::memory_order_relaxed);
+
+    if (stream_) {
+        stream_->requestStop();
+        stream_->close();
+        stream_.reset();
+    }
 
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
-           ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+           ->setPerformanceMode(oboe::PerformanceMode::None)
            ->setSharingMode(exclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
            ->setFormat(oboe::AudioFormat::Float)
            ->setChannelCount(oboe::ChannelCount::Stereo)
-           ->setDataCallback(this);
+           ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::High)
+           ->setDataCallback(this)
+           ->setErrorCallback(this);
 
     if (audioApi == 1) {
         builder.setAudioApi(oboe::AudioApi::AAudio);
@@ -43,7 +56,7 @@ bool LokdinDspEngine::startWithOptions(
         return false;
     }
 
-    const int32_t mult = std::max(1, std::min(8, bufferBurstMultiplier));
+    const int32_t mult = std::max(4, std::min(8, bufferBurstMultiplier));
     const int32_t burst = stream_->getFramesPerBurst();
     if (burst > 0) {
         stream_->setBufferSizeInFrames(burst * mult);
@@ -63,15 +76,29 @@ bool LokdinDspEngine::startWithOptions(
     multibandComp_.reset();
     spatialFx_.reset();
     reverb_.reset();
+    lastDryL_ = 0.0;
+    lastDryR_ = 0.0;
 
     return stream_->requestStart() == oboe::Result::OK;
 }
 
 void LokdinDspEngine::stop() {
+    std::lock_guard<std::mutex> lock(streamMutex_);
     if (stream_) {
         stream_->requestStop();
         stream_->close();
         stream_.reset();
+    }
+}
+
+void LokdinDspEngine::onErrorAfterClose(oboe::AudioStream*, oboe::Result error) {
+    if (error == oboe::Result::ErrorDisconnected) {
+        startWithOptions(
+            lastReqSampleRate_.load(std::memory_order_relaxed),
+            lastAudioApi_.load(std::memory_order_relaxed),
+            lastExclusive_.load(std::memory_order_relaxed),
+            lastBurstMult_.load(std::memory_order_relaxed)
+        );
     }
 }
 
@@ -339,7 +366,15 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
         } else if (ringBuffer_.read(stereoFrame, 2) == 2) {
             dryL = static_cast<double>(stereoFrame[0]);
             dryR = static_cast<double>(stereoFrame[1]);
+        } else {
+            // Smooth underrun decay prevents harsh static pops
+            lastDryL_ *= 0.96;
+            lastDryR_ *= 0.96;
+            dryL = lastDryL_;
+            dryR = lastDryR_;
         }
+        lastDryL_ = dryL;
+        lastDryR_ = dryR;
 
         // True Overlapping Crossfade Mix (Incoming Deck + Outgoing Deck)
         if (!tone && xfActive) {

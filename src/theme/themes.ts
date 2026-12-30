@@ -1,5 +1,5 @@
 // src/theme/themes.ts
-export type ThemeId = 'obsidian' | 'zen' | 'neumorphic' | 'sketch' | 'vinyl';
+export type ThemeId = 'vinyl' | 'obsidian' | 'zen' | 'neumorphic' | 'sketch';
 
 export interface LokdinTheme {
   id: ThemeId;
@@ -30,23 +30,41 @@ export interface UiModuleConfig {
 }
 
 export const THEMES: Record<ThemeId, LokdinTheme> = {
+  vinyl: {
+    id: 'vinyl',
+    name: 'Lokdin Editorial',
+    isPro: false,
+    bg: '#F5F2EE',
+    surface: '#FFFFFF',
+    surfaceAlt: '#EAE5DF',
+    border: '#E2DBD2',
+    borderStyle: 'solid',
+    borderWidth: 1,
+    text: '#141414',
+    textMuted: '#78716A',
+    accent: '#E86A42',
+    accentSecondary: '#142F3E',
+    danger: '#D64531',
+    knobTrack: '#DFD8CF',
+    radius: 22,
+  },
   obsidian: {
     id: 'obsidian',
     name: 'Obsidian Studio',
     isPro: false,
-    bg: '#090B0E',
-    surface: '#12161D',
-    surfaceAlt: '#1A202A',
-    border: '#242C38',
+    bg: '#0B0C0E',
+    surface: '#14161A',
+    surfaceAlt: '#1D2026',
+    border: '#262A32',
     borderStyle: 'solid',
     borderWidth: 1,
-    text: '#F3F4F6',
-    textMuted: '#8B95A5',
-    accent: '#22C55E',
-    accentSecondary: '#F59E0B',
+    text: '#F4F5F7',
+    textMuted: '#8B929E',
+    accent: '#E86A42',
+    accentSecondary: '#7ED957',
     danger: '#EF4444',
-    knobTrack: '#1F2937',
-    radius: 14,
+    knobTrack: '#22262E',
+    radius: 18,
   },
   zen: {
     id: 'zen',
@@ -100,26 +118,8 @@ export const THEMES: Record<ThemeId, LokdinTheme> = {
     accentSecondary: '#B45309',
     danger: '#991B1B',
     knobTrack: '#DDD5C4',
-    radius: 6,
+    radius: 8,
     fontFamily: 'monospace',
-  },
-  vinyl: {
-    id: 'vinyl',
-    name: 'Vinyl Editorial',
-    isPro: true,
-    bg: '#F4EDE4',
-    surface: '#FFFFFF',
-    surfaceAlt: '#EBE2D5',
-    border: '#E2D6C5',
-    borderStyle: 'solid',
-    borderWidth: 1,
-    text: '#1A1614',
-    textMuted: '#6E6259',
-    accent: '#E05D38',
-    accentSecondary: '#163B4C',
-    danger: '#C83E2B',
-    knobTrack: '#E6DDD0',
-    radius: 18,
   },
 };
 

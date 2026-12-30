@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include "BiquadFilter.h"
 #include "PcmRingBuffer.h"
 #include "AdvancedDspModules.h"
@@ -80,7 +81,7 @@ private:
     std::array<double, 4> combLpR_{};
 };
 
-class LokdinDspEngine : public oboe::AudioStreamDataCallback {
+class LokdinDspEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
     bool start(int32_t requestedSampleRate = 0);
     bool startWithOptions(
@@ -154,10 +155,19 @@ public:
         int32_t numFrames
     ) override;
 
+    void onErrorAfterClose(oboe::AudioStream* oboeStream, oboe::Result error) override;
+
 private:
+    std::mutex streamMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::atomic<int32_t> sampleRate_{48000};
     std::atomic<int32_t> activeAudioApi_{0};
+
+    // Remembered stream options for seamless Bluetooth/headphone reconnect
+    std::atomic<int32_t> lastReqSampleRate_{0};
+    std::atomic<int32_t> lastAudioApi_{0};
+    std::atomic<bool> lastExclusive_{false};
+    std::atomic<int32_t> lastBurstMult_{4};
 
     // Gain & Transport
     std::atomic<float> preampLinear_{1.0f};
@@ -249,6 +259,8 @@ private:
     double testPhase_ = 0.0;
     double fadeGain_ = 1.0;
     double fadeProgress_ = 1.0;
+    double lastDryL_ = 0.0;
+    double lastDryR_ = 0.0;
     double dryRms_ = 0.01;
     double wetRms_ = 0.01;
 

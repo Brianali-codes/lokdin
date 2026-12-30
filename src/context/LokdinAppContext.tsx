@@ -143,7 +143,7 @@ const LokdinAppContext = createContext<LokdinAppContextValue | null>(null);
 
 export function LokdinAppProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
-  const [themeId, setThemeId] = useState<ThemeId>('obsidian');
+  const [themeId, setThemeId] = useState<ThemeId>('vinyl');
   const [allTracks, setAllTracks] = useState<ScannedTrack[]>([]);
   const [currentTrack, setCurrentTrack] = useState<ScannedTrack | null>(null);
   const [queue, setQueueState] = useState<ScannedTrack[]>([]);

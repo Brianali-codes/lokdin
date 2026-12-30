@@ -55,19 +55,7 @@ export const audioEngine: LokdinAudioEngineContract = {
     await NativeLokdin.loadTrack(uri);
   },
 
-  async loadTrackWithMetadata(track) {
-    if (NativeLokdin.loadTrackWithMetadata) {
-      await NativeLokdin.loadTrackWithMetadata(
-        track.uri,
-        track.title,
-        track.artist,
-        track.album,
-        track.artworkUri ?? null
-      );
-    } else {
-      await NativeLokdin.loadTrack(track.uri);
-    }
-  },
+  async loadTrackWithMetadata(meta: NotificationTrackMeta) { await NativeLokdin?.loadTrackWithMetadata?.({ uri: meta.uri, title: meta.title, artist: meta.artist, album: meta.album, artworkUri: meta.artworkUri ?? null }); },
 
   async setQueue(uris, startIndex) {
     await NativeLokdin.setQueue(uris, startIndex);

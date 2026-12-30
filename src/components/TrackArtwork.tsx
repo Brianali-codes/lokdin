@@ -1,6 +1,9 @@
 // src/components/TrackArtwork.tsx
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Disc3 } from 'lucide-react-native';
 import { memo, useEffect, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { audioEngine } from '../audio/engine';
 import type { LokdinTheme } from '../theme/themes';
 
@@ -11,7 +14,7 @@ interface TrackArtworkProps {
   artworkUri?: string | null;
   size: number;
   borderRadius?: number;
-  theme: Pick<LokdinTheme, 'surfaceAlt' | 'border' | 'accent' | 'textMuted'>;
+  theme: LokdinTheme;
   fallbackLabel?: string;
 }
 
@@ -19,87 +22,98 @@ export const TrackArtwork = memo(function TrackArtwork({
   uri,
   artworkUri,
   size,
-  borderRadius = 10,
+  borderRadius = 14,
   theme,
-  fallbackLabel = '♪',
 }: TrackArtworkProps) {
   const [resolvedUri, setResolvedUri] = useState<string | null>(artworkUri ?? null);
-  const [failedPrimary, setFailedPrimary] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    setFailedPrimary(false);
-    setResolvedUri(artworkUri ?? null);
-  }, [uri, artworkUri]);
-
-  useEffect(() => {
-    if (!uri) return;
-    if (resolvedUri && !failedPrimary) return;
-
+    setFailed(false);
+    if (artworkUri) {
+      setResolvedUri(artworkUri);
+      return;
+    }
+    if (!uri) {
+      setResolvedUri(null);
+      return;
+    }
     if (embeddedArtCache.has(uri)) {
-      const cached = embeddedArtCache.get(uri) ?? null;
-      if (cached) setResolvedUri(cached);
+      setResolvedUri(embeddedArtCache.get(uri) ?? null);
       return;
     }
 
-    let mounted = true;
+    let active = true;
     audioEngine
       .getEmbeddedArtworkBase64(uri)
       .then((b64) => {
-        embeddedArtCache.set(uri, b64);
-        if (mounted && b64) {
-          setResolvedUri(b64);
-          setFailedPrimary(false);
-        }
+        const dataUri = b64 ? `data:image/jpeg;base64,${b64}` : null;
+        embeddedArtCache.set(uri, dataUri);
+        if (active) setResolvedUri(dataUri);
       })
       .catch(() => {
         embeddedArtCache.set(uri, null);
+        if (active) setResolvedUri(null);
       });
 
     return () => {
-      mounted = false;
+      active = false;
     };
-  }, [uri, resolvedUri, failedPrimary]);
+  }, [uri, artworkUri]);
 
-  if (resolvedUri && !failedPrimary) {
+  if (resolvedUri && !failed) {
     return (
-      <Image
-        source={{ uri: resolvedUri }}
-        onError={() => setFailedPrimary(true)}
-        style={{
-          width: size,
-          height: size,
-          borderRadius,
-          backgroundColor: theme.surfaceAlt,
-        }}
-        resizeMode="cover"
-      />
+      <View
+        style={[
+          styles.frame,
+          {
+            width: size,
+            height: size,
+            borderRadius,
+            backgroundColor: theme.surfaceAlt,
+          },
+        ]}
+      >
+        <Image
+          source={{ uri: resolvedUri }}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          transition={240}
+          cachePolicy="memory-disk"
+          onError={() => setFailed(true)}
+        />
+      </View>
     );
   }
 
   return (
-    <View
+    <LinearGradient
+      colors={['#173445', '#0E1F2A']}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
       style={[
         styles.fallback,
         {
           width: size,
           height: size,
           borderRadius,
-          backgroundColor: theme.surfaceAlt,
-          borderColor: theme.border,
         },
       ]}
     >
-      <Text style={{ color: theme.accent, fontSize: Math.max(16, size * 0.36), fontWeight: '600' }}>
-        {fallbackLabel}
-      </Text>
-    </View>
+      <Disc3
+        size={Math.max(20, Math.round(size * 0.42))}
+        color={theme.accent}
+        strokeWidth={1.6}
+      />
+    </LinearGradient>
   );
 });
 
 const styles = StyleSheet.create({
+  frame: { overflow: 'hidden' },
   fallback: {
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
 });
