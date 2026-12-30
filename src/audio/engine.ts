@@ -1,3 +1,4 @@
+let activeCrossfadeMs = 0;
 // src/audio/engine.ts
 import { requireNativeModule } from 'expo';
 import type {
@@ -123,6 +124,8 @@ export const audioEngine: LokdinAudioEngineContract = {
   async setFadeRamp(targetGain, durationMs, curve = 'equal_power') {
     await NativeLokdin.setFadeRamp?.(targetGain, durationMs, FADE_CURVE_CODE[curve]);
   },
+  async setCrossfade(durationMs: number, curve: FadeCurveType) { activeCrossfadeMs = Math.max(0, Math.min(12000, Math.round(durationMs))); const curveMap: Record<FadeCurveType, number> = { linear: 0, equal_power: 1, exponential: 2 }; await NativeLokdin?.setCrossfade?.(activeCrossfadeMs, curveMap[curve] ?? 1); },
+  getCrossfadeMs() { return activeCrossfadeMs; },
 
   // --- Hardware Output & Routing ---
   async setOutputOptions(api, exclusive, bufferBurstMultiplier) {

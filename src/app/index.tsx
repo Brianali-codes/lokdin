@@ -1,6 +1,6 @@
 // src/app/index.tsx
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -89,6 +89,7 @@ export default function NowPlayingScreen() {
   });
   const [audioInfo, setAudioInfo] = useState<AudioInfoSnapshot | null>(null);
   const [btCodec, setBtCodec] = useState<BluetoothCodecInfo | null>(null);
+  const autoXfTriggeredForRef = useRef<string | null>(null);
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -106,6 +107,7 @@ export default function NowPlayingScreen() {
     if (queue.length > 0 && pb.currentIndex >= 0 && pb.currentIndex < queue.length) {
       const active = queue[pb.currentIndex];
       if (active && active.id !== currentTrack?.id) {
+        autoXfTriggeredForRef.current = null;
         setCurrentTrack(active);
       }
     }
@@ -114,9 +116,26 @@ export default function NowPlayingScreen() {
       const outro = trackTrims[currentTrack.id]?.outroStopMs;
       if (outro && outro > 0 && pb.positionMs >= outro) {
         await audioEngine.skipNext();
+        return;
+      }
+
+      // Automatic end-of-song overlapping crossfade
+      const xfMs = audioEngine.getCrossfadeMs();
+      const dur = pb.durationMs || currentTrack.durationMs || 0;
+      const hasNext = queue.length > 0 && pb.currentIndex < queue.length - 1;
+      if (
+        xfMs > 100 &&
+        hasNext &&
+        repeatMode !== 1 &&
+        dur > xfMs + 2000 &&
+        dur - pb.positionMs <= xfMs &&
+        autoXfTriggeredForRef.current !== currentTrack.id
+      ) {
+        autoXfTriggeredForRef.current = currentTrack.id;
+        await audioEngine.skipNext();
       }
     }
-  }, [queue, currentTrack, setCurrentTrack, trackTrims]);
+  }, [queue, currentTrack, setCurrentTrack, trackTrims, repeatMode]);
 
   useEffect(() => {
     if (!currentTrack && MOCK_TRACKS[0]) {
@@ -258,8 +277,8 @@ export default function NowPlayingScreen() {
             />
             <Text style={[styles.badgeText, { color: theme.text, fontFamily: theme.fontFamily }]}>
               {audioInfo
-                ? `${audioInfo.audioApi.toUpperCase()} • ${(audioInfo.outputSampleRateHz / 1000).toFixed(1)}kHz`
-                : '64-BIT DSP'}
+                ? `${(audioInfo.outputSampleRateHz / 1000).toFixed(1)} kHz • ${audioInfo.deviceName}`
+                : 'HI-RES AUDIO'}
             </Text>
           </Pressable>
 
@@ -282,7 +301,7 @@ export default function NowPlayingScreen() {
 
         {activeLockInRule ? (
           <Text style={{ color: theme.accentSecondary, textAlign: 'center', fontSize: 10, fontWeight: '800' }}>
-            LOCK-IN: {activeLockInRule.name} (Cap {Math.round(activeLockInRule.volumeCeiling * 100)}%)
+            AUTO-VOLUME: {activeLockInRule.name} (Max {Math.round(activeLockInRule.volumeCeiling * 100)}%)
           </Text>
         ) : toast ? (
           <Text style={{ color: theme.accent, textAlign: 'center', fontSize: 11, fontWeight: '800' }}>
@@ -302,14 +321,14 @@ export default function NowPlayingScreen() {
               {inlineLyrics.length === 0 ? (
                 <View style={styles.emptyLyrics}>
                   <Text style={{ color: theme.textMuted, textAlign: 'center', fontSize: 13 }}>
-                    No local .lrc file found.
+                    No offline lyrics saved for this song.
                   </Text>
                   <Pressable
                     onPress={() => router.push('/lyrics')}
                     style={[styles.badgePill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
                   >
                     <Text style={{ color: playTextColor, fontWeight: '800', fontSize: 12 }}>
-                      Open Lyrics Tab to Fetch
+                      Find Lyrics
                     </Text>
                   </Pressable>
                 </View>
@@ -383,7 +402,7 @@ export default function NowPlayingScreen() {
               style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
               numberOfLines={1}
             >
-              {currentTrack?.title ?? 'No Track Loaded'}
+              {currentTrack?.title ?? 'No Song Playing'}
             </Text>
             <Text
               style={[styles.trackSub, { color: theme.textMuted, fontFamily: theme.fontFamily }]}
@@ -479,7 +498,7 @@ export default function NowPlayingScreen() {
         >
           <Pressable onPress={() => router.push('/dsp')} style={styles.quickItem}>
             <Text style={[styles.quickLabel, { color: theme.text, fontFamily: theme.fontFamily }]}>
-              DSP
+              EQ
             </Text>
           </Pressable>
           <View style={[styles.quickDivider, { backgroundColor: theme.border }]} />
@@ -487,7 +506,7 @@ export default function NowPlayingScreen() {
             onPress={() => {
               if (!currentTrack) return;
               addBookmark(currentTrack, playback.positionMs);
-              flashToast(`Bookmarked @ ${formatTime(playback.positionMs)}`);
+              flashToast(`Bookmarked at ${formatTime(playback.positionMs)}`);
             }}
             style={styles.quickItem}
           >
@@ -525,7 +544,7 @@ export default function NowPlayingScreen() {
         onClose={() => setShowTrackMenu(false)}
       />
 
-      {/* Audio Info Signal-Chain Modal */}
+      {/* Audio Quality Modal */}
       <Modal
         visible={showAudioInfoModal}
         transparent
@@ -539,32 +558,32 @@ export default function NowPlayingScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border, borderRadius: theme.radius },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Signal Chain & Hardware</Text>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Audio Quality & Output</Text>
             <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>1. SOURCE FILE</Text>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>1. SONG FILE</Text>
               <Text style={[styles.chainVal, { color: theme.text }]}>
                 {audioInfo
-                  ? `${audioInfo.sourceSampleRateHz / 1000} kHz • ${audioInfo.sourceBitDepth}-bit PCM`
-                  : 'Waiting for decoder...'}
+                  ? `${audioInfo.sourceSampleRateHz / 1000} kHz • ${audioInfo.sourceBitDepth}-bit`
+                  : 'Waiting for song...'}
               </Text>
               {metaLine ? <Text style={{ color: theme.textMuted, fontSize: 11 }}>{metaLine}</Text> : null}
             </View>
             <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>2. LOKDIN DSP ENGINE</Text>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>2. SOUND ENGINE</Text>
               <Text style={[styles.chainVal, { color: theme.accent }]}>
-                64-bit Float • Lock-Free Oboe Ring Buffer
+                64-bit High-Precision Audio Processing
               </Text>
             </View>
             <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>3. HARDWARE OUTPUT</Text>
+              <Text style={[styles.chainLabel, { color: theme.textMuted }]}>3. OUTPUT DEVICE</Text>
               <Text style={[styles.chainVal, { color: theme.text }]}>
                 {audioInfo
-                  ? `${audioInfo.deviceName} (${audioInfo.audioApi}) • ${audioInfo.outputSampleRateHz / 1000} kHz / ${audioInfo.outputBitDepth}-bit`
-                  : 'Android Oboe'}
+                  ? `${audioInfo.deviceName} • ${audioInfo.outputSampleRateHz / 1000} kHz / ${audioInfo.outputBitDepth}-bit`
+                  : 'Phone Speaker'}
               </Text>
               {btCodec?.connected && (
                 <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '700' }}>
-                  BT Codec: {btCodec.codecName} ({btCodec.sampleRateHz / 1000} kHz / {btCodec.bitsPerSample}-bit)
+                  Bluetooth: {btCodec.codecName} ({btCodec.sampleRateHz / 1000} kHz / {btCodec.bitsPerSample}-bit)
                 </Text>
               )}
             </View>
@@ -572,7 +591,7 @@ export default function NowPlayingScreen() {
         </Pressable>
       </Modal>
 
-      {/* Skins & Layout Bottom Sheet */}
+      {/* Themes & Layout Sheet */}
       <Modal
         visible={showSkinsModal}
         transparent
@@ -587,7 +606,7 @@ export default function NowPlayingScreen() {
             ]}
           >
             <View style={styles.timeRow}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Skins & Layout</Text>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>Themes & Style</Text>
               <Pressable onPress={() => setIsProUnlocked((v) => !v)}>
                 <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 12 }}>
                   {isProUnlocked ? 'PRO ACTIVE' : 'UNLOCK PRO'}
@@ -651,7 +670,7 @@ export default function NowPlayingScreen() {
                 ]}
               >
                 <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
-                  Seekbar: {seekbarStyle.toUpperCase()}
+                  Progress Bar: {seekbarStyle === 'waveform' ? 'Waveform' : 'Classic'}
                 </Text>
               </Pressable>
             </View>
@@ -678,6 +697,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
   },
   badgePill: {
     flexDirection: 'row',
@@ -687,9 +707,10 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
+    maxWidth: '64%',
   },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
-  badgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  badgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4 },
   artStage: {
     alignItems: 'center',
     justifyContent: 'center',

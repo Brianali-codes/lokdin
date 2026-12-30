@@ -1,3 +1,4 @@
+let activeCrossfadeMs = 0;
 // src/audio/engine.web.ts
 import type {
   AudioInfoSnapshot,
@@ -51,6 +52,8 @@ export const audioEngine: LokdinAudioEngineContract = {
   async setPlaybackSpeed() {},
   async setRepeatMode() {},
   async setFadeRamp() {},
+  async setCrossfade(durationMs) { activeCrossfadeMs = Math.max(0, Math.min(12000, Math.round(durationMs))); },
+  getCrossfadeMs() { return activeCrossfadeMs; },
 
   async setOutputOptions() {},
   async setHiResRateMatch() {},

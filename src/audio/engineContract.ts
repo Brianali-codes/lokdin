@@ -209,6 +209,8 @@ export interface LokdinAudioEngineContract {
   setPlaybackSpeed(speed: number, pitch?: number): Promise<void>;
   setRepeatMode(mode: 0 | 1 | 2): Promise<void>;
   setFadeRamp(targetGain: number, durationMs: number, curve?: FadeCurveType): Promise<void>;
+  setCrossfade(durationMs: number, curve: FadeCurveType): Promise<void>;
+  getCrossfadeMs(): number;
 
   // Hardware Output & Routing
   setOutputOptions(api: AudioApiMode, exclusive: boolean, bufferBurstMultiplier: number): Promise<void>;

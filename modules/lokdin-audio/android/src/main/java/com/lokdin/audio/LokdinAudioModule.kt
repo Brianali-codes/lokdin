@@ -1,12 +1,33 @@
 package com.lokdin.audio
 
-import android.content.Intent
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.io.RandomAccessFile
 
 class LokdinAudioModule : Module() {
+
+    private fun readReplayGainFromFile(trackPath: String, preferAlbum: Boolean): Double? {
+        if (trackPath.isBlank()) return null
+        return runCatching {
+            val file = File(trackPath)
+            if (!file.exists() || !file.canRead()) return@runCatching null
+            val maxBytes = minOf(file.length(), 65536L).toInt()
+            if (maxBytes <= 0) return@runCatching null
+            val buf = ByteArray(maxBytes)
+            RandomAccessFile(file, "r").use { raf -> raf.readFully(buf) }
+            val text = String(buf, Charsets.ISO_8859_1)
+
+            val trackRegex = Regex("REPLAYGAIN_TRACK_GAIN[=:\\u0000\\s]+([+-]?\\d+(?:\\.\\d+)?)\\s*dB", RegexOption.IGNORE_CASE)
+            val albumRegex = Regex("REPLAYGAIN_ALBUM_GAIN[=:\\u0000\\s]+([+-]?\\d+(?:\\.\\d+)?)\\s*dB", RegexOption.IGNORE_CASE)
+
+            val first = if (preferAlbum) albumRegex.find(text) else trackRegex.find(text)
+            val fallback = if (preferAlbum) trackRegex.find(text) else albumRegex.find(text)
+            (first ?: fallback)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        }.getOrNull()
+    }
+
     override fun definition() = ModuleDefinition {
         Name("LokdinAudio")
 
@@ -150,7 +171,7 @@ class LokdinAudioModule : Module() {
             val route = if (ctx != null) {
                 LokdinPlaybackService.getOrCreateRouter(ctx).getActiveRoute()
             } else {
-                ActiveAudioRoute("speaker", "Phone Speaker")
+                ActiveAudioRoute("speaker", "Phone Speaker", "speaker:default", listOf(48000))
             }
             val srcRate = LokdinPlaybackService.oboeProcessor.sourceSampleRateHz
             val srcDepth = LokdinPlaybackService.oboeProcessor.sourceBitDepth
@@ -169,7 +190,8 @@ class LokdinAudioModule : Module() {
                 "outputBitDepth" to 32,
                 "outputRoute" to route.routeType,
                 "deviceName" to route.deviceName,
-                "deviceId" to "${route.routeType}:${route.deviceName}",
+                "deviceId" to route.deviceId,
+                "supportedSampleRates" to route.supportedSampleRates,
                 "audioApi" to apiName,
                 "isResampled" to (srcRate != outRate)
             )
@@ -177,8 +199,17 @@ class LokdinAudioModule : Module() {
 
         AsyncFunction("getBluetoothCodecInfo") {
             val ctx = appContext.reactContext
-            if (ctx != null) LokdinBluetoothInspector.getCodecInfo(ctx)
-            else mapOf("connected" to false, "codecName" to "None", "supportedEncodings" to emptyList<String>())
+            if (ctx != null) LokdinBluetoothInspector.getCodecSnapshot(ctx)
+            else mapOf(
+                "connected" to false,
+                "deviceName" to "None",
+                "codecName" to "Not Connected",
+                "sampleRateHz" to 48000,
+                "bitsPerSample" to 16,
+                "channelMode" to "Stereo",
+                "supportedEncodings" to emptyList<String>(),
+                "supportedSampleRates" to emptyList<Int>()
+            )
         }
 
         AsyncFunction("getPeakAndOverload") {
@@ -295,12 +326,12 @@ class LokdinAudioModule : Module() {
         // --- Library Scanner, CUE, Lyrics, Tags, ReplayGain & App Files ---
         AsyncFunction("getMusicFolders") {
             val ctx = appContext.reactContext
-            if (ctx != null) LokdinLibraryScanner.getMusicFolders(ctx) else emptyList()
+            if (ctx != null) LokdinLibraryScanner.getMusicFolders(ctx) else emptyList<Map<String, Any?>>()
         }
 
         AsyncFunction("scanLibrary") { allowedFolders: List<String>, minDurationMs: Int ->
             val ctx = appContext.reactContext
-            if (ctx != null) LokdinLibraryScanner.scanLibrary(ctx, allowedFolders, minDurationMs) else emptyList()
+            if (ctx != null) LokdinLibraryScanner.scanLibrary(ctx, allowedFolders, minDurationMs) else emptyList<Map<String, Any?>>()
         }
 
         AsyncFunction("parseCueFile") { cuePath: String ->
@@ -316,17 +347,30 @@ class LokdinAudioModule : Module() {
         }
 
         AsyncFunction("readReplayGainDb") { trackPath: String, preferAlbum: Boolean ->
-            LokdinTagEditor.readReplayGainDb(trackPath, preferAlbum)
+            readReplayGainFromFile(trackPath, preferAlbum)
         }
 
         AsyncFunction("getDetailedTrackInfo") { uri: String, path: String? ->
             val ctx = appContext.reactContext
-            if (ctx != null) LokdinTagEditor.getDetailedTrackInfo(ctx, uri, path) else emptyMap<String, Any?>()
+            if (ctx != null) LokdinTagEditor.getDetailedTrackInfo(ctx, uri, path.orEmpty()) else emptyMap<String, Any?>()
         }
 
         AsyncFunction("updateTrackMetadata") { uri: String, path: String?, tags: Map<String, Any?> ->
             val ctx = appContext.reactContext
-            if (ctx != null) LokdinTagEditor.updateTrackMetadata(ctx, uri, path, tags) else false
+            if (ctx != null) {
+                LokdinTagEditor.updateMediaStoreMetadata(
+                    ctx,
+                    uri,
+                    path.orEmpty(),
+                    tags["title"] as? String,
+                    tags["artist"] as? String,
+                    tags["album"] as? String,
+                    tags["genre"] as? String,
+                    (tags["year"] as? Number)?.toInt()
+                )
+            } else {
+                false
+            }
         }
 
         AsyncFunction("getEmbeddedArtworkBase64") { uri: String ->

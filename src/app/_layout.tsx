@@ -49,9 +49,7 @@ function LokdinTabs() {
 
   return (
     <>
-      <StatusBar
-        barStyle={isLightTheme ? 'dark-content' : 'light-content'}
-      />
+      <StatusBar barStyle={isLightTheme ? 'dark-content' : 'light-content'} />
       <Tabs
         detachInactiveScreens={false}
         screenOptions={{
@@ -105,12 +103,7 @@ function LokdinTabs() {
           options={{
             title: 'Player',
             tabBarIcon: ({ color, focused }) => (
-              <TabGlyph
-                symbol="♪"
-                color={color}
-                focused={focused}
-                pillBg={theme.surfaceAlt}
-              />
+              <TabGlyph symbol="♪" color={color} focused={focused} pillBg={theme.surfaceAlt} />
             ),
           }}
         />
@@ -119,40 +112,25 @@ function LokdinTabs() {
           options={{
             title: 'Library',
             tabBarIcon: ({ color, focused }) => (
-              <TabGlyph
-                symbol="▤"
-                color={color}
-                focused={focused}
-                pillBg={theme.surfaceAlt}
-              />
+              <TabGlyph symbol="▤" color={color} focused={focused} pillBg={theme.surfaceAlt} />
             ),
           }}
         />
         <Tabs.Screen
           name="dsp"
           options={{
-            title: 'DSP',
+            title: 'Equalizer',
             tabBarIcon: ({ color, focused }) => (
-              <TabGlyph
-                symbol="≡"
-                color={color}
-                focused={focused}
-                pillBg={theme.surfaceAlt}
-              />
+              <TabGlyph symbol="≡" color={color} focused={focused} pillBg={theme.surfaceAlt} />
             ),
           }}
         />
         <Tabs.Screen
           name="lyrics"
           options={{
-            title: 'Lyrics',
+            title: 'More',
             tabBarIcon: ({ color, focused }) => (
-              <TabGlyph
-                symbol="¶"
-                color={color}
-                focused={focused}
-                pillBg={theme.surfaceAlt}
-              />
+              <TabGlyph symbol="⋯" color={color} focused={focused} pillBg={theme.surfaceAlt} />
             ),
           }}
         />
