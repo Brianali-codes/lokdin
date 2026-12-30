@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +12,7 @@ import {
 import { audioEngine } from '../audio/engine';
 import type {
   AudioInfoSnapshot,
+  BluetoothCodecInfo,
   PlaybackSnapshot,
   ScannedTrack,
 } from '../audio/engineContract';
@@ -22,6 +22,7 @@ import {
   ReactiveVisualizer,
   StudioSeekbar,
 } from '../components/StudioControls';
+import { TrackActionSheet } from '../components/TrackActionSheet';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { THEMES, type ThemeId } from '../theme/themes';
@@ -52,12 +53,26 @@ function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
 
 export default function NowPlayingScreen() {
   const router = useRouter();
-  const { themeId, setThemeId, theme, currentTrack, setCurrentTrack, queue } =
-    useLokdinApp();
+  const {
+    themeId,
+    setThemeId,
+    theme,
+    currentTrack,
+    setCurrentTrack,
+    queue,
+    playlists,
+    toggleFavorite,
+    addBookmark,
+    trackTrims,
+    activeLockInRule,
+    recordSkipEvent,
+  } = useLokdinApp();
 
   const [isProUnlocked, setIsProUnlocked] = useState(true);
   const [showSkinsModal, setShowSkinsModal] = useState(false);
   const [showAudioInfoModal, setShowAudioInfoModal] = useState(false);
+  const [showTrackMenu, setShowTrackMenu] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const [showVisualizer, setShowVisualizer] = useState(true);
   const [showInlineLyrics, setShowInlineLyrics] = useState(false);
@@ -73,6 +88,12 @@ export default function NowPlayingScreen() {
     currentIndex: 0,
   });
   const [audioInfo, setAudioInfo] = useState<AudioInfoSnapshot | null>(null);
+  const [btCodec, setBtCodec] = useState<BluetoothCodecInfo | null>(null);
+
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((c) => (c === msg ? null : c)), 1800);
+  }, []);
 
   const syncState = useCallback(async () => {
     const [pb, info] = await Promise.all([
@@ -81,19 +102,35 @@ export default function NowPlayingScreen() {
     ]);
     setPlayback(pb);
     setAudioInfo(info);
+
     if (queue.length > 0 && pb.currentIndex >= 0 && pb.currentIndex < queue.length) {
       const active = queue[pb.currentIndex];
       if (active && active.id !== currentTrack?.id) {
         setCurrentTrack(active);
       }
     }
-  }, [queue, currentTrack?.id, setCurrentTrack]);
+
+    if (currentTrack && pb.isPlaying) {
+      const outro = trackTrims[currentTrack.id]?.outroStopMs;
+      if (outro && outro > 0 && pb.positionMs >= outro) {
+        await audioEngine.skipNext();
+      }
+    }
+  }, [queue, currentTrack, setCurrentTrack, trackTrims]);
 
   useEffect(() => {
     if (!currentTrack && MOCK_TRACKS[0]) {
       const initial = mockToScannedTrack(MOCK_TRACKS[0]);
       setCurrentTrack(initial);
-      audioEngine.loadTrack(initial.uri).then(syncState);
+      audioEngine
+        .loadTrackWithMetadata({
+          uri: initial.uri,
+          title: initial.title,
+          artist: initial.artist,
+          album: initial.album,
+          artworkUri: null,
+        })
+        .then(syncState);
     } else {
       syncState();
     }
@@ -105,7 +142,11 @@ export default function NowPlayingScreen() {
     return () => clearInterval(id);
   }, [syncState]);
 
-  // Load sidecar .lrc whenever track changes for inline lyrics overlay
+  useEffect(() => {
+    if (!showAudioInfoModal) return;
+    audioEngine.getBluetoothCodecInfo().then(setBtCodec).catch(() => {});
+  }, [showAudioInfoModal]);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -131,11 +172,26 @@ export default function NowPlayingScreen() {
     return idx;
   }, [inlineLyrics, playback.positionMs]);
 
+  const isFav = useMemo(() => {
+    if (!currentTrack) return false;
+    return playlists.find((p) => p.id === 'pl_favorites')?.trackIds.includes(currentTrack.id) ?? false;
+  }, [playlists, currentTrack]);
+
+  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
+
   const handleTogglePlay = useCallback(async () => {
     if (playback.isPlaying) await audioEngine.pause();
     else await audioEngine.play();
     await syncState();
   }, [playback.isPlaying, syncState]);
+
+  const handleSkipNext = useCallback(async () => {
+    if (currentTrack && activeDurationMs > 0) {
+      recordSkipEvent(currentTrack, playback.positionMs, activeDurationMs);
+    }
+    await audioEngine.skipNext();
+    await syncState();
+  }, [currentTrack, activeDurationMs, playback.positionMs, recordSkipEvent, syncState]);
 
   const handleSeek = useCallback(
     async (ms: number) => {
@@ -161,7 +217,6 @@ export default function NowPlayingScreen() {
     [isProUnlocked, setThemeId]
   );
 
-  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
   const playTextColor = useMemo(
     () => (theme.id === 'obsidian' || theme.id === 'zen' ? '#090B0E' : '#FFFFFF'),
     [theme.id]
@@ -176,9 +231,9 @@ export default function NowPlayingScreen() {
   }, [currentTrack]);
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.bg }]}>
+    <View style={[styles.safe, { backgroundColor: theme.bg }]}>
       <View style={styles.screen}>
-        {/* Top Bar: Audio Path Badge + Skins Trigger */}
+        {/* Top Bar */}
         <View style={styles.topBar}>
           <Pressable
             onPress={() => setShowAudioInfoModal(true)}
@@ -225,20 +280,23 @@ export default function NowPlayingScreen() {
           </Pressable>
         </View>
 
-        {/* Hero Artwork / Inline Synced Lyrics Stage (Tap to flip) */}
-        <Pressable
-          onPress={() => setShowInlineLyrics((v) => !v)}
-          style={styles.artStage}
-        >
+        {activeLockInRule ? (
+          <Text style={{ color: theme.accentSecondary, textAlign: 'center', fontSize: 10, fontWeight: '800' }}>
+            LOCK-IN: {activeLockInRule.name} (Cap {Math.round(activeLockInRule.volumeCeiling * 100)}%)
+          </Text>
+        ) : toast ? (
+          <Text style={{ color: theme.accent, textAlign: 'center', fontSize: 11, fontWeight: '800' }}>
+            {toast}
+          </Text>
+        ) : null}
+
+        {/* Hero Artwork / Inline Synced Lyrics Stage */}
+        <Pressable onPress={() => setShowInlineLyrics((v) => !v)} style={styles.artStage}>
           {showInlineLyrics ? (
             <View
               style={[
                 styles.lyricsBox,
-                {
-                  backgroundColor: theme.surface,
-                  borderColor: theme.border,
-                  borderRadius: theme.radius,
-                },
+                { backgroundColor: theme.surface, borderColor: theme.border, borderRadius: theme.radius },
               ]}
             >
               {inlineLyrics.length === 0 ? (
@@ -289,8 +347,8 @@ export default function NowPlayingScreen() {
               <TrackArtwork
                 uri={currentTrack?.uri}
                 artworkUri={currentTrack?.artworkUri}
-                size={232}
-                borderRadius={theme.id === 'vinyl' ? 116 : theme.radius}
+                size={224}
+                borderRadius={theme.id === 'vinyl' ? 112 : theme.radius}
                 theme={theme}
                 fallbackLabel={playback.isPlaying ? '♫' : '♪'}
               />
@@ -301,29 +359,53 @@ export default function NowPlayingScreen() {
         {/* Live Visualizer */}
         {showVisualizer && (
           <View style={styles.vizContainer}>
-            <ReactiveVisualizer isPlaying={playback.isPlaying} theme={theme} height={38} />
+            <ReactiveVisualizer isPlaying={playback.isPlaying} theme={theme} height={36} />
           </View>
         )}
 
-        {/* Track Title & Scanned Metadata */}
-        <View style={styles.metaBlock}>
-          <Text
-            style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
-            numberOfLines={1}
+        {/* Track Title + Quick Heart / Menu */}
+        <View style={styles.metaRow}>
+          <Pressable
+            onPress={() => {
+              if (!currentTrack) return;
+              toggleFavorite(currentTrack.id);
+              flashToast(isFav ? 'Removed from Favorites' : 'Added to Favorites ♥');
+            }}
+            style={styles.metaIconBtn}
           >
-            {currentTrack?.title ?? 'No Track Loaded'}
-          </Text>
-          <Text
-            style={[styles.trackSub, { color: theme.textMuted, fontFamily: theme.fontFamily }]}
-            numberOfLines={1}
+            <Text style={{ color: isFav ? theme.accent : theme.textMuted, fontSize: 21 }}>
+              {isFav ? '♥' : '♡'}
+            </Text>
+          </Pressable>
+
+          <View style={{ flex: 1, alignItems: 'center' }}>
+            <Text
+              style={[styles.trackTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
+              numberOfLines={1}
+            >
+              {currentTrack?.title ?? 'No Track Loaded'}
+            </Text>
+            <Text
+              style={[styles.trackSub, { color: theme.textMuted, fontFamily: theme.fontFamily }]}
+              numberOfLines={1}
+            >
+              {currentTrack
+                ? `${currentTrack.artist} — ${currentTrack.album}`
+                : 'Pick a song from Library'}
+            </Text>
+            {metaLine ? (
+              <Text style={[styles.metaCodec, { color: theme.accent }]}>{metaLine}</Text>
+            ) : null}
+          </View>
+
+          <Pressable
+            onPress={() => {
+              if (currentTrack) setShowTrackMenu(true);
+            }}
+            style={styles.metaIconBtn}
           >
-            {currentTrack
-              ? `${currentTrack.artist} — ${currentTrack.album}`
-              : 'Pick a song from Library'}
-          </Text>
-          {metaLine ? (
-            <Text style={[styles.metaCodec, { color: theme.accent }]}>{metaLine}</Text>
-          ) : null}
+            <Text style={{ color: theme.textMuted, fontSize: 20, fontWeight: '900' }}>⋯</Text>
+          </Pressable>
         </View>
 
         {/* Interactive Scrubber */}
@@ -370,7 +452,7 @@ export default function NowPlayingScreen() {
           </Pressable>
 
           <Pressable
-            onPress={() => audioEngine.skipNext().then(syncState)}
+            onPress={handleSkipNext}
             style={[styles.skipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
           >
             <Text style={[styles.skipIcon, { color: theme.text }]}>⏭</Text>
@@ -397,7 +479,20 @@ export default function NowPlayingScreen() {
         >
           <Pressable onPress={() => router.push('/dsp')} style={styles.quickItem}>
             <Text style={[styles.quickLabel, { color: theme.text, fontFamily: theme.fontFamily }]}>
-              EQ & DSP
+              DSP
+            </Text>
+          </Pressable>
+          <View style={[styles.quickDivider, { backgroundColor: theme.border }]} />
+          <Pressable
+            onPress={() => {
+              if (!currentTrack) return;
+              addBookmark(currentTrack, playback.positionMs);
+              flashToast(`Bookmarked @ ${formatTime(playback.positionMs)}`);
+            }}
+            style={styles.quickItem}
+          >
+            <Text style={[styles.quickLabel, { color: theme.text, fontFamily: theme.fontFamily }]}>
+              Bookmark
             </Text>
           </Pressable>
           <View style={[styles.quickDivider, { backgroundColor: theme.border }]} />
@@ -424,6 +519,12 @@ export default function NowPlayingScreen() {
         </View>
       </View>
 
+      {/* Song ⋯ Action Sheet */}
+      <TrackActionSheet
+        track={showTrackMenu ? currentTrack : null}
+        onClose={() => setShowTrackMenu(false)}
+      />
+
       {/* Audio Info Signal-Chain Modal */}
       <Modal
         visible={showAudioInfoModal}
@@ -438,7 +539,7 @@ export default function NowPlayingScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border, borderRadius: theme.radius },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Signal Chain & Metadata</Text>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Signal Chain & Hardware</Text>
             <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
               <Text style={[styles.chainLabel, { color: theme.textMuted }]}>1. SOURCE FILE</Text>
               <Text style={[styles.chainVal, { color: theme.text }]}>
@@ -446,9 +547,7 @@ export default function NowPlayingScreen() {
                   ? `${audioInfo.sourceSampleRateHz / 1000} kHz • ${audioInfo.sourceBitDepth}-bit PCM`
                   : 'Waiting for decoder...'}
               </Text>
-              {metaLine ? (
-                <Text style={{ color: theme.textMuted, fontSize: 11 }}>{metaLine}</Text>
-              ) : null}
+              {metaLine ? <Text style={{ color: theme.textMuted, fontSize: 11 }}>{metaLine}</Text> : null}
             </View>
             <View style={[styles.chainNode, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
               <Text style={[styles.chainLabel, { color: theme.textMuted }]}>2. LOKDIN DSP ENGINE</Text>
@@ -463,6 +562,11 @@ export default function NowPlayingScreen() {
                   ? `${audioInfo.deviceName} (${audioInfo.audioApi}) • ${audioInfo.outputSampleRateHz / 1000} kHz / ${audioInfo.outputBitDepth}-bit`
                   : 'Android Oboe'}
               </Text>
+              {btCodec?.connected && (
+                <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '700' }}>
+                  BT Codec: {btCodec.codecName} ({btCodec.sampleRateHz / 1000} kHz / {btCodec.bitsPerSample}-bit)
+                </Text>
+              )}
             </View>
           </View>
         </Pressable>
@@ -554,7 +658,7 @@ export default function NowPlayingScreen() {
           </View>
         </Pressable>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -564,7 +668,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 22,
     paddingTop: 10,
-    paddingBottom: 16,
+    paddingBottom: 14,
     justifyContent: 'space-between',
     maxWidth: 520,
     width: '100%',
@@ -590,19 +694,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flex: 1,
-    maxHeight: 280,
-    marginVertical: 6,
+    maxHeight: 268,
+    marginVertical: 4,
   },
   artFrame: {
-    width: 252,
-    height: 252,
+    width: 244,
+    height: 244,
     padding: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   lyricsBox: {
     width: '100%',
-    height: 252,
+    height: 244,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -614,8 +718,18 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   vizContainer: { marginBottom: 2 },
-  metaBlock: { alignItems: 'center', gap: 3, paddingHorizontal: 8 },
-  trackTitle: { fontSize: 21, fontWeight: '900', textAlign: 'center' },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  metaIconBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trackTitle: { fontSize: 20, fontWeight: '900', textAlign: 'center' },
   trackSub: { fontSize: 13, fontWeight: '600', textAlign: 'center' },
   metaCodec: { fontSize: 10, fontWeight: '800', letterSpacing: 1, marginTop: 2 },
   seekBlock: { gap: 2 },
@@ -654,7 +768,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   quickItem: { flex: 1, alignItems: 'center', justifyContent: 'center', height: '100%' },
-  quickLabel: { fontSize: 12, fontWeight: '800', letterSpacing: 0.5 },
+  quickLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4 },
   quickDivider: { width: 1, height: 20 },
   modalBackdrop: {
     flex: 1,

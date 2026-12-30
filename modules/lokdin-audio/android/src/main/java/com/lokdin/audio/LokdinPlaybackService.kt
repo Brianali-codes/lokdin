@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -30,6 +31,20 @@ import com.google.common.util.concurrent.ListenableFuture
 class LokdinPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            triggerNotificationUpdate()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            triggerNotificationUpdate()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            triggerNotificationUpdate()
+        }
+    }
 
     private fun loadAutoTracks(): List<Map<String, Any?>> {
         return try {
@@ -138,20 +153,23 @@ class LokdinPlaybackService : MediaLibraryService() {
         if (sessionActivity != null) {
             builder.setSessionActivity(sessionActivity)
         }
-        mediaLibrarySession = builder.build()
+
+        val session = builder.build()
+        mediaLibrarySession = session
+        addSession(session)
         activeService = this
+        player.addListener(playerListener)
 
         if (player.playWhenReady || player.isPlaying) {
-            mediaLibrarySession?.let { onUpdateNotification(it, true) }
+            onUpdateNotification(session, true)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
         mediaLibrarySession?.let { session ->
-            if (session.player.playWhenReady || session.player.isPlaying) {
-                onUpdateNotification(session, true)
-            }
+            val playing = session.player.playWhenReady || session.player.isPlaying
+            onUpdateNotification(session, playing)
         }
         return result
     }
@@ -169,24 +187,55 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         activeService = null
+        sharedPlayer?.removeListener(playerListener)
         deviceRouter?.stopListening()
-        mediaLibrarySession?.release()
+        mediaLibrarySession?.let { session ->
+            removeSession(session)
+            session.release()
+        }
         mediaLibrarySession = null
         super.onDestroy()
     }
 
     fun triggerNotificationUpdate() {
         mediaLibrarySession?.let { session ->
-            onUpdateNotification(session, session.player.playWhenReady || session.player.isPlaying)
+            val playing = session.player.playWhenReady || session.player.isPlaying
+            onUpdateNotification(session, playing)
         }
     }
 
     companion object {
         val oboeProcessor = LokdinOboeAudioProcessor()
+        val crossfadeProcessor = LokdinOboeAudioProcessor(isCrossfadeDeck = true)
         private var sharedPlayer: ExoPlayer? = null
+        private var crossfadeOutPlayer: ExoPlayer? = null
         private var deviceRouter: LokdinDeviceRouter? = null
         @Volatile private var activeService: LokdinPlaybackService? = null
+        @Volatile var crossfadeDurationMs: Int = 0
+        @Volatile var crossfadeCurveType: Int = 1 // 0=Linear, 1=EqualPower, 2=Exponential
+        private var stopCrossfadeRunnable: Runnable? = null
         private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun setCrossfade(durationMs: Int, curveType: Int) {
+            crossfadeDurationMs = durationMs.coerceIn(0, 12000)
+            crossfadeCurveType = curveType.coerceIn(0, 2)
+        }
+
+        private fun getOrCreateCrossfadePlayer(context: Context): ExoPlayer {
+            crossfadeOutPlayer?.let { return it }
+            val rf = object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setAudioProcessors(arrayOf(crossfadeProcessor))
+                        .build()
+                }
+            }
+            return ExoPlayer.Builder(context, rf).build().also { crossfadeOutPlayer = it }
+        }
 
         fun buildMediaItem(
             uri: String,
@@ -198,7 +247,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             val meta = MediaMetadata.Builder()
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
-            if (title.isNotBlank()) meta.setTitle(title)
+                .setTitle(title.ifBlank { "Lokdin" })
             if (artist.isNotBlank()) meta.setArtist(artist)
             if (album.isNotBlank()) meta.setAlbumTitle(album)
             if (!artworkUri.isNullOrBlank()) {
@@ -211,9 +260,14 @@ class LokdinPlaybackService : MediaLibraryService() {
                 .build()
         }
 
-        private fun ensureServiceStarted(context: Context) {
+        private fun ensureServiceStarted(context: Context, asForeground: Boolean = false) {
             runCatching {
-                context.startService(Intent(context, LokdinPlaybackService::class.java))
+                val intent = Intent(context, LokdinPlaybackService::class.java)
+                if (asForeground) {
+                    ContextCompat.startForegroundService(context, intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
@@ -264,7 +318,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             album: String = "",
             artworkUri: String? = null
         ) = runOnMain {
-            ensureServiceStarted(context)
+            ensureServiceStarted(context, asForeground = false)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             player.setMediaItem(buildMediaItem(uri, title, artist, album, artworkUri))
@@ -273,7 +327,7 @@ class LokdinPlaybackService : MediaLibraryService() {
         }
 
         fun setQueue(context: Context, uris: List<String>, startIndex: Int) = runOnMain {
-            ensureServiceStarted(context)
+            ensureServiceStarted(context, asForeground = false)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             val items = uris.map { buildMediaItem(it) }
@@ -288,7 +342,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             tracks: List<Map<String, Any?>>,
             startIndex: Int
         ) = runOnMain {
-            ensureServiceStarted(context)
+            ensureServiceStarted(context, asForeground = false)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             val items = tracks.mapNotNull { t ->
@@ -309,7 +363,7 @@ class LokdinPlaybackService : MediaLibraryService() {
         }
 
         fun play(context: Context) = runOnMain {
-            ensureServiceStarted(context)
+            ensureServiceStarted(context, asForeground = true)
             LokdinNativeBridge.nativeSetMutedFade(false)
             getOrCreatePlayer(context).play()
             activeService?.triggerNotificationUpdate()
@@ -335,7 +389,33 @@ class LokdinPlaybackService : MediaLibraryService() {
 
         fun skipNext(context: Context) = runOnMain {
             val player = getOrCreatePlayer(context)
-            if (player.hasNextMediaItem()) {
+            if (!player.hasNextMediaItem()) return@runOnMain
+
+            val xfMs = crossfadeDurationMs
+            val outgoingItem = player.currentMediaItem
+            val outgoingPos = player.currentPosition
+
+            if (xfMs > 100 && player.isPlaying && outgoingItem != null) {
+                stopCrossfadeRunnable?.let { mainHandler.removeCallbacks(it) }
+                val xfPlayer = getOrCreateCrossfadePlayer(context)
+                LokdinNativeBridge.nativeClearCrossfadeBuffer()
+                xfPlayer.setMediaItem(outgoingItem, outgoingPos)
+                xfPlayer.prepare()
+                xfPlayer.play()
+
+                LokdinNativeBridge.nativeTriggerCrossfade(xfMs.toFloat(), crossfadeCurveType)
+                LokdinNativeBridge.nativeClearBuffer()
+                player.seekToNextMediaItem()
+                activeService?.triggerNotificationUpdate()
+
+                val stopTask = Runnable {
+                    xfPlayer.pause()
+                    xfPlayer.clearMediaItems()
+                    LokdinNativeBridge.nativeClearCrossfadeBuffer()
+                }
+                stopCrossfadeRunnable = stopTask
+                mainHandler.postDelayed(stopTask, xfMs.toLong() + 300L)
+            } else {
                 LokdinNativeBridge.nativeClearBuffer()
                 player.seekToNextMediaItem()
                 activeService?.triggerNotificationUpdate()

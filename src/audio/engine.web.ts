@@ -1,104 +1,158 @@
 // src/audio/engine.web.ts
-import {
-    AudioInfoTelemetry,
-    DspPreset,
-    LokdinAudioEngine,
-    OutputRoute,
-    PlaybackState,
-    Track,
+import type {
+  AudioInfoSnapshot,
+  BluetoothCodecInfo,
+  LokdinAudioEngineContract,
+  MusicFolder,
+  PeakTelemetry,
+  PlaybackSnapshot,
+  ScannedTrack,
+  StreamEntry,
 } from './engineContract';
 
-class WebMockAudioEngine implements LokdinAudioEngine {
-  private isPlaying = false;
-  private currentTrack: Track | null = null;
-  private positionMs = 0;
-  private timer: ReturnType<typeof setInterval> | null = null;
+let isPlaying = false;
+let positionMs = 0;
+const durationMs = 240000;
+let currentIndex = 0;
+const memFiles = new Map<string, string>();
 
-  private outputRoute: OutputRoute = 'usb_dac';
-  private deviceName = 'Mock USB-C DAC (UAC 2.0)';
-  private activePreset: DspPreset = {
-    id: 'default-output',
-    name: 'Flat Reference',
-    scope: 'output',
-    scopeKey: 'usb_dac',
-    preampDb: 0,
-    limiterEnabled: true,
-    dvcEnabled: true,
-    bands: [],
-  };
+export const audioEngine: LokdinAudioEngineContract = {
+  async loadTrack() {
+    positionMs = 0;
+  },
+  async loadTrackWithMetadata() {
+    positionMs = 0;
+  },
+  async setQueue(_uris, startIndex) {
+    currentIndex = startIndex;
+    positionMs = 0;
+  },
+  async setQueueWithMetadata(_tracks, startIndex) {
+    currentIndex = startIndex;
+    positionMs = 0;
+  },
+  async play() {
+    isPlaying = true;
+  },
+  async pause() {
+    isPlaying = false;
+  },
+  async seekTo(ms) {
+    positionMs = Math.max(0, Math.min(durationMs, ms));
+  },
+  async skipNext() {
+    currentIndex += 1;
+    positionMs = 0;
+  },
+  async skipPrevious() {
+    currentIndex = Math.max(0, currentIndex - 1);
+    positionMs = 0;
+  },
+  async setPlaybackSpeed() {},
+  async setRepeatMode() {},
+  async setFadeRamp() {},
 
-  async loadTrack(track: Track): Promise<void> {
-    this.currentTrack = track;
-    this.positionMs = 0;
-  }
+  async setOutputOptions() {},
+  async setHiResRateMatch() {},
+  async setAudioFocusEnabled() {},
+  async setResumeOnConnect() {},
 
-  async play(): Promise<void> {
-    if (!this.currentTrack || this.isPlaying) return;
-    this.isPlaying = true;
-    this.timer = setInterval(() => {
-      if (!this.currentTrack) return;
-      this.positionMs += 250;
-      if (this.positionMs >= this.currentTrack.durationMs) {
-        this.positionMs = 0;
-      }
-    }, 250);
-  }
-
-  async pause(): Promise<void> {
-    this.isPlaying = false;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-  }
-
-  async seekTo(positionMs: number): Promise<void> {
-    this.positionMs = Math.max(0, positionMs);
-  }
-
-  async applyPreset(preset: DspPreset, isProUnlocked: boolean): Promise<void> {
-    // Enforce entitlement boundary outside DSP callback
-    if (preset.scope === 'track' && !isProUnlocked) {
-      console.warn('[Lokdin] Per-track overrides require Lock-In Pro.');
-      return;
-    }
-    this.activePreset = preset;
-  }
-
-  simulateRouteChange(route: OutputRoute, deviceName: string): void {
-    this.outputRoute = route;
-    this.deviceName = deviceName;
-  }
-
-  async getAudioInfo(): Promise<AudioInfoTelemetry> {
-    const srcRate = this.currentTrack?.sampleRateHz ?? 44100;
-    const srcDepth = this.currentTrack?.bitDepth ?? 16;
-    // Simulate Android AudioFlinger resampling on speaker/BT vs bit-perfect on USB DAC
-    const isResampled = this.outputRoute === 'speaker' || this.outputRoute === 'bluetooth';
-    const outRate = isResampled ? 48000 : srcRate;
-
+  async getPlaybackSnapshot(): Promise<PlaybackSnapshot> {
+    if (isPlaying) positionMs = (positionMs + 250) % durationMs;
+    return { isPlaying, positionMs, durationMs, currentIndex };
+  },
+  async getAudioInfo(): Promise<AudioInfoSnapshot> {
     return {
-      sourceSampleRateHz: srcRate,
-      sourceBitDepth: srcDepth,
-      outputSampleRateHz: outRate,
-      outputBitDepth: this.outputRoute === 'usb_dac' ? 32 : 24,
-      outputRoute: this.outputRoute,
-      deviceName: this.deviceName,
-      isResampled,
-      dvcActive: this.activePreset.dvcEnabled && this.outputRoute !== 'cast',
-      limiterActive: this.activePreset.limiterEnabled,
-      activePresetScope: this.activePreset.scope,
+      sourceSampleRateHz: 96000,
+      sourceBitDepth: 24,
+      outputSampleRateHz: 96000,
+      outputBitDepth: 32,
+      outputRoute: 'usb',
+      deviceName: 'Web Mock DAC',
+      deviceId: 'usb:web-mock',
+      supportedSampleRates: [44100, 48000, 96000, 192000],
+      audioApi: 'WebAudio',
+      isResampled: false,
     };
-  }
-
-  async getPlaybackState(): Promise<PlaybackState> {
+  },
+  async getBluetoothCodecInfo(): Promise<BluetoothCodecInfo> {
     return {
-      isPlaying: this.isPlaying,
-      currentTrack: this.currentTrack,
-      positionMs: this.positionMs,
-      durationMs: this.currentTrack?.durationMs ?? 0,
+      connected: false,
+      deviceName: 'None',
+      codecName: 'Not Connected',
+      sampleRateHz: 48000,
+      bitsPerSample: 16,
+      channelMode: 'Stereo',
+      supportedEncodings: [],
+      supportedSampleRates: [],
     };
-  }
-}
+  },
+  async getPeakAndOverload(): Promise<PeakTelemetry> {
+    return { peakL: isPlaying ? 0.45 : 0, peakR: isPlaying ? 0.42 : 0, overloaded: false };
+  },
+  async getVisualizerSamples(): Promise<number[]> {
+    return new Array(64).fill(0);
+  },
 
-export const audioEngine: LokdinAudioEngine = new WebMockAudioEngine();
+  async startEngine() {
+    return true;
+  },
+  async stopEngine() {},
+  async setPreampDb() {},
+  async setReplayGainDb() {},
+  async setHeadroomDb() {},
+  async setLimiterEnabled() {},
+  async setTestToneEnabled() {},
+  async setSoftwareVolume() {},
+  async updateBand() {},
+  async setToneBass() {},
+  async setToneTreble() {},
+  async setStereoX() {},
+  async setMono() {},
+  async setBalance() {},
+  async setReverb() {},
+
+  async setSubBassSynth() {},
+  async setAnalogColor() {},
+  async setMultibandComp() {},
+  async setSpatialFx() {},
+  async setLoudness() {},
+  async setOutputHygiene() {},
+  async setDspBypass() {},
+  async applyFullDspState() {},
+
+  async getMusicFolders(): Promise<MusicFolder[]> {
+    return [];
+  },
+  async scanLibrary(): Promise<ScannedTrack[]> {
+    return [];
+  },
+  async getSidecarLyrics() {
+    return null;
+  },
+  async saveSidecarLyrics() {
+    return true;
+  },
+  async getDetailedTrackInfo() {
+    return null;
+  },
+  async updateTrackMetadata() {
+    return false;
+  },
+  async getEmbeddedArtworkBase64() {
+    return null;
+  },
+  async readReplayGainDb() {
+    return null;
+  },
+  async parsePlaylistStreams(): Promise<StreamEntry[]> {
+    return [];
+  },
+  async writeAppFile(fileName, content) {
+    memFiles.set(fileName, content);
+    return true;
+  },
+  async readAppFile(fileName) {
+    return memFiles.get(fileName) ?? null;
+  },
+};

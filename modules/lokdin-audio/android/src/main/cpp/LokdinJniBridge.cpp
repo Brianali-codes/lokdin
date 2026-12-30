@@ -53,6 +53,7 @@ JNIEXPORT void JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeSetMutedFade(JNIEnv*, jobject, jboolean muted) {
     gEngine.setMutedFade(muted == JNI_TRUE);
 }
+
 JNIEXPORT void JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeSetFadeRamp(
     JNIEnv*, jobject, jfloat targetGain, jfloat durationMs, jint curveType
@@ -209,6 +210,26 @@ Java_com_lokdin_audio_LokdinNativeBridge_nativePushPcm(JNIEnv* env, jobject, jfl
 JNIEXPORT void JNICALL
 Java_com_lokdin_audio_LokdinNativeBridge_nativeClearBuffer(JNIEnv*, jobject) {
     gEngine.clearBuffer();
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativePushCrossfadePcm(JNIEnv* env, jobject, jfloatArray pcm, jint length) {
+    if (length <= 0) return;
+    jfloat* samples = env->GetFloatArrayElements(pcm, nullptr);
+    if (samples != nullptr) {
+        gEngine.pushCrossfadePcm(samples, length);
+        env->ReleaseFloatArrayElements(pcm, samples, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeClearCrossfadeBuffer(JNIEnv*, jobject) {
+    gEngine.clearCrossfadeBuffer();
+}
+
+JNIEXPORT void JNICALL
+Java_com_lokdin_audio_LokdinNativeBridge_nativeTriggerCrossfade(JNIEnv*, jobject, jfloat durationMs, jint curveType) {
+    gEngine.triggerCrossfade(durationMs, curveType);
 }
 
 } // extern "C"

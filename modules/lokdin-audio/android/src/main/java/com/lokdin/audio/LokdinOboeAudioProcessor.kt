@@ -8,14 +8,16 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 
 @OptIn(UnstableApi::class)
-class LokdinOboeAudioProcessor : BaseAudioProcessor() {
+class LokdinOboeAudioProcessor(
+    private val isCrossfadeDeck: Boolean = false
+) : BaseAudioProcessor() {
 
     @Volatile var sourceSampleRateHz: Int = 44100
         private set
     @Volatile var sourceBitDepth: Int = 16
         private set
 
-    @Volatile var preferredAudioApi: Int = 0        // 0=Auto, 1=AAudio, 2=OpenSLES
+    @Volatile var preferredAudioApi: Int = 0
     @Volatile var preferredExclusive: Boolean = false
     @Volatile var bufferBurstMultiplier: Int = 2
     @Volatile var hiResRateMatch: Boolean = true
@@ -23,6 +25,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
     private var floatScratch = FloatArray(8192)
 
     fun restartOutputStream() {
+        if (isCrossfadeDeck) return
         val targetRate = if (hiResRateMatch) sourceSampleRateHz else 0
         LokdinNativeBridge.nativeStartWithOptions(
             targetRate,
@@ -33,15 +36,25 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        sourceSampleRateHz = inputAudioFormat.sampleRate
-        sourceBitDepth = when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_FLOAT -> 32
-            C.ENCODING_PCM_24BIT -> 24
-            C.ENCODING_PCM_32BIT -> 32
-            else -> 16
+        if (!isCrossfadeDeck) {
+            sourceSampleRateHz = inputAudioFormat.sampleRate
+            sourceBitDepth = when (inputAudioFormat.encoding) {
+                C.ENCODING_PCM_FLOAT -> 32
+                C.ENCODING_PCM_24BIT -> 24
+                C.ENCODING_PCM_32BIT -> 32
+                else -> 16
+            }
+            restartOutputStream()
         }
-        restartOutputStream()
         return inputAudioFormat
+    }
+
+    private fun pushPcm(samples: FloatArray, count: Int) {
+        if (isCrossfadeDeck) {
+            LokdinNativeBridge.nativePushCrossfadePcm(samples, count)
+        } else {
+            LokdinNativeBridge.nativePushPcm(samples, count)
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -67,7 +80,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
                         floatScratch[outIdx++] = f
                     }
                 }
-                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
+                pushPcm(floatScratch, outIdx)
             }
             C.ENCODING_PCM_24BIT -> {
                 val sampleCount = remaining / 3
@@ -77,7 +90,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
                 for (i in 0 until sampleCount) {
                     val b0 = inputBuffer.get().toInt() and 0xFF
                     val b1 = inputBuffer.get().toInt() and 0xFF
-                    val b2 = inputBuffer.get().toInt() // sign-extended MSB
+                    val b2 = inputBuffer.get().toInt()
                     val pcm24 = (b2 shl 16) or (b1 shl 8) or b0
                     val f = pcm24.toFloat() / 8388608.0f
                     val ch = i % channels
@@ -88,7 +101,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
                         floatScratch[outIdx++] = f
                     }
                 }
-                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
+                pushPcm(floatScratch, outIdx)
             }
             C.ENCODING_PCM_32BIT -> {
                 val sampleCount = remaining / 4
@@ -105,7 +118,7 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
                         floatScratch[outIdx++] = f
                     }
                 }
-                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
+                pushPcm(floatScratch, outIdx)
             }
             C.ENCODING_PCM_FLOAT -> {
                 val sampleCount = remaining / 4
@@ -122,14 +135,11 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
                         floatScratch[outIdx++] = f
                     }
                 }
-                LokdinNativeBridge.nativePushPcm(floatScratch, outIdx)
+                pushPcm(floatScratch, outIdx)
             }
-            else -> {
-                inputBuffer.position(inputBuffer.limit())
-            }
+            else -> inputBuffer.position(inputBuffer.limit())
         }
 
-        // Output silence downstream so Media3 keeps clock & seeking accurate without double-playing
         val outBuf = replaceOutputBuffer(remaining)
         for (i in 0 until remaining) {
             outBuf.put(0.toByte())
@@ -138,11 +148,13 @@ class LokdinOboeAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        LokdinNativeBridge.nativeClearBuffer()
+        if (isCrossfadeDeck) LokdinNativeBridge.nativeClearCrossfadeBuffer()
+        else LokdinNativeBridge.nativeClearBuffer()
     }
 
     override fun onReset() {
-        LokdinNativeBridge.nativeClearBuffer()
+        if (isCrossfadeDeck) LokdinNativeBridge.nativeClearCrossfadeBuffer()
+        else LokdinNativeBridge.nativeClearBuffer()
     }
 
     private fun ensureScratch(size: Int) {

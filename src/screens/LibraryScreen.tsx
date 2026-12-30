@@ -25,6 +25,12 @@ import {
   sortTracks,
   splitMultiValueTag,
 } from '../audio/libraryUtils';
+import {
+  BUILTIN_SMART_CRATES,
+  DEFAULT_VIBE_TAGS,
+  evaluateSmartCrate,
+  type SmartCrateRule,
+} from '../audio/lokdinIdentity';
 import { MiniPlayerBar } from '../components/MiniPlayerBar';
 import { TrackActionSheet } from '../components/TrackActionSheet';
 import { TrackArtwork } from '../components/TrackArtwork';
@@ -35,6 +41,8 @@ interface LibraryScreenProps {
   theme?: Partial<DspThemeTokens>;
   onTrackSelected?: (track: ScannedTrack, queue: ScannedTrack[], index: number) => void;
 }
+
+type ExtendedCategoryId = LibraryCategoryId | 'smart_crates';
 
 function shortCodec(mime?: string, bitrate?: number): string {
   const fmt = (mime || '').replace(/^audio\//i, '').replace(/^x-/i, '').toUpperCase();
@@ -66,23 +74,37 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
     trackMeta,
     bookmarks,
     removeBookmark,
+    vibeTagsByTrack,
+    customSmartCrates,
+    addCustomSmartCrate,
+    deleteCustomSmartCrate,
+    lastSession,
+    resumeLastSession,
   } = useLokdinApp();
 
   const [folders, setFolders] = useState<MusicFolder[]>([]);
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
-  const [category, setCategory] = useState<LibraryCategoryId>('all_songs');
+  const [category, setCategory] = useState<ExtendedCategoryId>('all_songs');
   const [sortOrder, setSortOrder] = useState<SortOrderId>('title');
   const [reverseSort, setReverseSort] = useState(false);
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [activeCrateId, setActiveCrateId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
 
   const [actionTrack, setActionTrack] = useState<ScannedTrack | null>(null);
   const [showFoldersModal, setShowFoldersModal] = useState(false);
   const [showSortModal, setShowSortModal] = useState(false);
+  const [showCrateModal, setShowCrateModal] = useState(false);
   const [newPlName, setNewPlName] = useState('');
   const [exportedM3u, setExportedM3u] = useState<string | null>(null);
+
+  // Custom Smart Crate builder state
+  const [crateName, setCrateName] = useState('');
+  const [crateVibe, setCrateVibe] = useState<string | undefined>(undefined);
+  const [crateLossless, setCrateLossless] = useState(false);
+  const [crateMinRating, setCrateMinRating] = useState<number>(0);
 
   const requestAudioPermission = useCallback(async (): Promise<boolean> => {
     if (Platform.OS !== 'android') return true;
@@ -121,6 +143,28 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
   const trackById = useMemo(
     () => new Map(allTracks.map((t) => [t.id, t])),
     [allTracks]
+  );
+
+  const allCrates = useMemo<SmartCrateRule[]>(
+    () => [...BUILTIN_SMART_CRATES, ...customSmartCrates],
+    [customSmartCrates]
+  );
+
+  const activeCrate = useMemo(
+    () => allCrates.find((c) => c.id === activeCrateId) ?? null,
+    [allCrates, activeCrateId]
+  );
+
+  const categoryTabs = useMemo(
+    () => [
+      { id: 'all_songs' as ExtendedCategoryId, label: 'All Songs' },
+      { id: 'smart_crates' as ExtendedCategoryId, label: '★ Smart Crates' },
+      ...LIBRARY_CATEGORIES.filter((c) => c.id !== 'all_songs').map((c) => ({
+        id: c.id as ExtendedCategoryId,
+        label: c.label,
+      })),
+    ],
+    []
   );
 
   const groupedMode =
@@ -166,6 +210,10 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
   );
 
   const visibleTracks = useMemo(() => {
+    if (category === 'smart_crates' && activeCrate) {
+      const matched = evaluateSmartCrate(allTracks, activeCrate, trackMeta, vibeTagsByTrack);
+      return sortTracks(matched, sortOrder, reverseSort, trackMeta);
+    }
     if (category === 'playlists' && activePlaylist) {
       return activePlaylist.trackIds
         .map((id) => trackById.get(id))
@@ -173,7 +221,9 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
     }
     if (category === 'queue') return queue;
 
-    let list = filterByCategory(allTracks, category, trackMeta);
+    const baseCategory: LibraryCategoryId =
+      category === 'smart_crates' ? 'all_songs' : category;
+    let list = filterByCategory(allTracks, baseCategory, trackMeta);
 
     if (groupedMode && activeGroup) {
       list = list.filter((t) => {
@@ -202,10 +252,12 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
   }, [
     allTracks,
     category,
+    activeCrate,
     activePlaylist,
     trackById,
     queue,
     trackMeta,
+    vibeTagsByTrack,
     groupedMode,
     activeGroup,
     query,
@@ -229,6 +281,27 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      {/* 1-Tap Session Checkpoint Resume Banner */}
+      {lastSession && currentTrack?.id !== lastSession.trackId && allTracks.length > 0 && (
+        <Pressable
+          onPress={() => resumeLastSession()}
+          style={[
+            styles.resumeBanner,
+            { backgroundColor: theme.surfaceAlt, borderColor: theme.accent },
+          ]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: theme.accent, fontSize: 10, fontWeight: '900', letterSpacing: 0.8 }}>
+              RESUME LAST SESSION
+            </Text>
+            <Text style={{ color: theme.text, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+              {lastSession.trackTitle} @ {formatDurationMs(lastSession.positionMs)}
+            </Text>
+          </View>
+          <Text style={{ color: theme.accent, fontWeight: '900', fontSize: 13 }}>▶</Text>
+        </Pressable>
+      )}
+
       {/* Search + Folder/Sort Actions */}
       <View style={styles.topRow}>
         <TextInput
@@ -262,7 +335,7 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
         style={styles.catStrip}
         contentContainerStyle={{ gap: 8 }}
       >
-        {LIBRARY_CATEGORIES.map((c) => {
+        {categoryTabs.map((c) => {
           const active = category === c.id;
           return (
             <Pressable
@@ -271,6 +344,7 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
                 setCategory(c.id);
                 setActiveGroup(null);
                 setActivePlaylistId(null);
+                setActiveCrateId(null);
               }}
               style={[
                 styles.catChip,
@@ -302,6 +376,12 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
               ← {activeGroup}
             </Text>
           </Pressable>
+        ) : activeCrate ? (
+          <Pressable onPress={() => setActiveCrateId(null)}>
+            <Text style={{ color: theme.accent, fontWeight: '800', fontSize: 13 }}>
+              ← {activeCrate.name} ({visibleTracks.length})
+            </Text>
+          </Pressable>
         ) : activePlaylist ? (
           <View style={styles.rowGap}>
             <Pressable onPress={() => setActivePlaylistId(null)}>
@@ -317,7 +397,9 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
           </View>
         ) : (
           <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
-            {category === 'playlists'
+            {category === 'smart_crates'
+              ? `${allCrates.length} smart crates`
+              : category === 'playlists'
               ? `${playlists.length} playlists`
               : category === 'bookmarks'
               ? `${bookmarks.length} bookmarks`
@@ -327,11 +409,17 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
           </Text>
         )}
 
-        <Pressable onPress={() => runScan(selectedFolders)}>
-          <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '800' }}>
-            {scanning ? 'Scanning...' : 'Rescan'}
-          </Text>
-        </Pressable>
+        {category === 'smart_crates' && !activeCrate ? (
+          <Pressable onPress={() => setShowCrateModal(true)}>
+            <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '800' }}>+ New Crate</Text>
+          </Pressable>
+        ) : (
+          <Pressable onPress={() => runScan(selectedFolders)}>
+            <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '800' }}>
+              {scanning ? 'Scanning...' : 'Rescan'}
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Queue Panic Rewind & Stash Toolbar */}
@@ -383,6 +471,51 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
         <View style={styles.center}>
           <ActivityIndicator color={theme.accent} size="large" />
         </View>
+      ) : category === 'smart_crates' && !activeCrate ? (
+        <FlatList
+          data={allCrates}
+          keyExtractor={(c) => c.id}
+          contentContainerStyle={styles.listContent}
+          renderItem={({ item }) => {
+            const matches = evaluateSmartCrate(allTracks, item, trackMeta, vibeTagsByTrack);
+            const isCustom = customSmartCrates.some((c) => c.id === item.id);
+            const ruleSummary = [
+              item.vibeTag ? `Vibe: ${item.vibeTag}` : '',
+              item.losslessOnly ? 'Lossless Only' : '',
+              item.minRating ? `${item.minRating}★+` : '',
+              item.maxPlayCount === 0 ? 'Unplayed' : '',
+            ]
+              .filter(Boolean)
+              .join(' • ');
+
+            return (
+              <Pressable
+                onPress={() => setActiveCrateId(item.id)}
+                style={[styles.rowCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              >
+                <TrackArtwork
+                  uri={matches[0]?.uri}
+                  artworkUri={matches[0]?.artworkUri}
+                  size={46}
+                  borderRadius={10}
+                  theme={theme}
+                  fallbackLabel="★"
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: theme.text }]}>{item.name}</Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                    {matches.length} songs {ruleSummary ? `• ${ruleSummary}` : ''}
+                  </Text>
+                </View>
+                {isCustom && (
+                  <Pressable onPress={() => deleteCustomSmartCrate(item.id)} style={styles.moreBtn}>
+                    <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '800' }}>✕</Text>
+                  </Pressable>
+                )}
+              </Pressable>
+            );
+          }}
+        />
       ) : category === 'playlists' && !activePlaylist ? (
         <View style={{ flex: 1, gap: 10 }}>
           <View style={styles.topRow}>
@@ -453,7 +586,7 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
           ListEmptyComponent={
             <View style={styles.center}>
               <Text style={{ color: theme.textMuted, textAlign: 'center' }}>
-                No bookmarks yet. Save timestamps from long mixes to jump back anytime.
+                No bookmarks yet. Tap Bookmark on Now Playing to save timestamps.
               </Text>
             </View>
           }
@@ -516,7 +649,9 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
           ListEmptyComponent={
             <View style={styles.center}>
               <Text style={{ color: theme.textMuted, textAlign: 'center', lineHeight: 20 }}>
-                {category === 'playlists'
+                {category === 'smart_crates'
+                  ? 'No tracks match this crate yet. Tap ⋯ on songs to assign Vibe Tags or 5-star ratings.'
+                  : category === 'playlists'
                   ? 'This playlist is empty. Tap ⋯ on any song to add it here.'
                   : 'No tracks found. Tap Rescan to load your music library.'}
               </Text>
@@ -526,6 +661,7 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
             const isActive = currentTrack?.id === item.id;
             const badge = shortCodec(item.mimeType, item.bitrate);
             const rating = trackMeta[item.id]?.rating ?? 0;
+            const vibes = vibeTagsByTrack[item.id] ?? [];
             return (
               <Pressable
                 onPress={() => handlePlayTrack(item, index)}
@@ -557,8 +693,8 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
                   <Text style={[styles.metaTag, { color: theme.textMuted }]} numberOfLines={1}>
                     {[
                       badge,
-                      item.year ? String(item.year) : '',
                       rating > 0 ? `${'★'.repeat(rating)}` : '',
+                      vibes.length > 0 ? vibes[0] : '',
                       formatDurationMs(item.durationMs),
                     ]
                       .filter(Boolean)
@@ -593,6 +729,118 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
 
       {/* Song ⋯ Action Sheet */}
       <TrackActionSheet track={actionTrack} onClose={() => setActionTrack(null)} />
+
+      {/* Custom Smart Crate Builder Modal */}
+      <Modal
+        visible={showCrateModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowCrateModal(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setShowCrateModal(false)}>
+          <Pressable
+            onPress={(e) => e.stopPropagation()}
+            style={[styles.modalCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>New Smart Vibe Crate</Text>
+            <TextInput
+              value={crateName}
+              onChangeText={setCrateName}
+              placeholder="Crate name (e.g. Gym Lossless Bangers)"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.searchInput,
+                { backgroundColor: theme.surfaceAlt, borderColor: theme.border, color: theme.text, flex: 0 },
+              ]}
+            />
+
+            <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>Filter by Vibe Tag:</Text>
+            <View style={styles.wrapGrid}>
+              {DEFAULT_VIBE_TAGS.map((tag) => {
+                const active = crateVibe === tag;
+                return (
+                  <Pressable
+                    key={tag}
+                    onPress={() => setCrateVibe(active ? undefined : tag)}
+                    style={[
+                      styles.catChip,
+                      {
+                        backgroundColor: active ? theme.accent : theme.surfaceAlt,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? dspThemeTokens.accentText : theme.text,
+                        fontSize: 11,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {tag}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.wrapGrid}>
+              <Pressable
+                onPress={() => setCrateLossless((v) => !v)}
+                style={[
+                  styles.catChip,
+                  {
+                    backgroundColor: crateLossless ? theme.accentSecondary : theme.surfaceAlt,
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: crateLossless ? '#FFF' : theme.text, fontSize: 11, fontWeight: '700' }}>
+                  Lossless Only: {crateLossless ? 'YES' : 'ANY'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setCrateMinRating((r) => (r === 0 ? 4 : r === 4 ? 5 : 0))}
+                style={[
+                  styles.catChip,
+                  {
+                    backgroundColor: crateMinRating > 0 ? theme.accentSecondary : theme.surfaceAlt,
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: crateMinRating > 0 ? '#FFF' : theme.text, fontSize: 11, fontWeight: '700' }}>
+                  Min Rating: {crateMinRating > 0 ? `${crateMinRating}★+` : 'ANY'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => {
+                  const rule: SmartCrateRule = {
+                    id: `crate_custom_${Date.now()}`,
+                    name: crateName.trim() || 'Custom Crate',
+                    vibeTag: crateVibe,
+                    losslessOnly: crateLossless || undefined,
+                    minRating: crateMinRating > 0 ? crateMinRating : undefined,
+                  };
+                  addCustomSmartCrate(rule);
+                  setCrateName('');
+                  setCrateVibe(undefined);
+                  setCrateLossless(false);
+                  setCrateMinRating(0);
+                  setShowCrateModal(false);
+                }}
+                style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+              >
+                <Text style={{ color: dspThemeTokens.accentText, fontWeight: '800' }}>Create Crate</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* M3U8 Export Preview Modal */}
       <Modal
@@ -728,6 +976,16 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, paddingHorizontal: 14, paddingTop: 10 },
+  resumeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+    gap: 10,
+  },
   topRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   searchInput: {
     flex: 1,
@@ -781,7 +1039,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
   },
-  modalCard: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 8 },
+  modalCard: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 10 },
   modalTitle: { fontSize: 16, fontWeight: '800' },
   folderRow: {
     borderWidth: 1,
@@ -792,7 +1050,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  modalActions: { marginTop: 8, alignItems: 'flex-end' },
+  modalActions: { marginTop: 4, alignItems: 'flex-end' },
   primaryBtn: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
   wrapGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

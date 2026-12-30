@@ -1,5 +1,5 @@
 // src/audio/mockLibrary.ts
-import { Track } from './engineContract';
+type Track = { uri: string; title: string; artist: string; album: string; durationMs: number; format: string; sampleRateHz: number; bitDepth: number; };
 
 export const MOCK_TRACKS: Track[] = [
   {

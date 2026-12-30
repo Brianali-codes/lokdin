@@ -1,37 +1,39 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
+// src/audio/engine.ts
+import { requireNativeModule } from 'expo';
 import type {
-    AudioApiMode,
-    AudioInfoSnapshot,
-    ChannelMode,
-    DspProfile,
-    EqBand,
-    FilterType,
-    LokdinAudioEngineContract,
-    MusicFolder,
-    PeakTelemetry,
-    PlaybackSnapshot,
-    RepeatMode,
-    ReverbSettings,
-    ScannedTrack,
-    StreamEntry,
-    ToneControl,
+  AudioApiMode,
+  AudioInfoSnapshot,
+  BluetoothCodecInfo,
+  DetailedTrackInfo,
+  EqChannelMode,
+  EqFilterType,
+  FadeCurveType,
+  FullDspState,
+  LokdinAudioEngineContract,
+  MusicFolder,
+  PeakTelemetry,
+  PlaybackSnapshot,
+  ScannedTrack,
+  StreamEntry,
 } from './engineContract';
 
-const NativeLokdin = requireOptionalNativeModule<any>('LokdinAudio');
+const NativeLokdin = requireNativeModule('LokdinAudio');
 
-const FILTER_TYPE_CODE: Record<FilterType, number> = {
+const FILTER_TYPE_CODE: Record<EqFilterType, number> = {
   peaking: 0,
-  lowShelf: 1,
-  highShelf: 2,
-  lowPass: 3,
-  highPass: 4,
-  bandPass: 5,
+  low_shelf: 1,
+  high_shelf: 2,
+  low_pass: 3,
+  high_pass: 4,
+  band_pass: 5,
 };
 
-const CHANNEL_MODE_CODE: Record<ChannelMode, number> = {
+const CHANNEL_CODE: Record<EqChannelMode, number> = {
   lr: 0,
   left: 1,
   right: 2,
+  mid: 3,
+  side: 4,
 };
 
 const AUDIO_API_CODE: Record<AudioApiMode, number> = {
@@ -40,257 +42,343 @@ const AUDIO_API_CODE: Record<AudioApiMode, number> = {
   opensles: 2,
 };
 
-const REPEAT_MODE_CODE: Record<RepeatMode, number> = {
-  off: 0,
-  one: 1,
-  all: 2,
+const FADE_CURVE_CODE: Record<FadeCurveType, number> = {
+  linear: 0,
+  equal_power: 1,
+  exponential: 2,
 };
 
-async function safeCall<T>(method: string, args: any[], fallback: T): Promise<T> {
-  const fn = NativeLokdin?.[method];
-  if (typeof fn !== 'function') return fallback;
-  try {
-    return await fn(...args);
-  } catch (err) {
-    console.warn(`[LokdinAudio] ${method} failed:`, err);
-    return fallback;
-  }
-}
-
 export const audioEngine: LokdinAudioEngineContract = {
-  // --- Transport & Gapless Queue ---
+  // --- Transport & Media3 Notification Queue ---
   async loadTrack(uri) {
-    await safeCall('loadTrack', [uri], undefined);
+    await NativeLokdin.loadTrack(uri);
+  },
+
+  async loadTrackWithMetadata(track) {
+    if (NativeLokdin.loadTrackWithMetadata) {
+      await NativeLokdin.loadTrackWithMetadata(
+        track.uri,
+        track.title,
+        track.artist,
+        track.album,
+        track.artworkUri ?? null
+      );
+    } else {
+      await NativeLokdin.loadTrack(track.uri);
+    }
   },
 
   async setQueue(uris, startIndex) {
-    await safeCall('setQueue', [uris, startIndex], undefined);
+    await NativeLokdin.setQueue(uris, startIndex);
+  },
+
+  async setQueueWithMetadata(tracks, startIndex) {
+    if (NativeLokdin.setQueueWithMetadata) {
+      await NativeLokdin.setQueueWithMetadata(
+        tracks.map((t) => ({
+          uri: t.uri,
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          artworkUri: t.artworkUri ?? null,
+        })),
+        startIndex
+      );
+    } else {
+      await NativeLokdin.setQueue(
+        tracks.map((t) => t.uri),
+        startIndex
+      );
+    }
   },
 
   async play() {
-    await safeCall('play', [], undefined);
+    await NativeLokdin.play();
   },
 
   async pause() {
-    await safeCall('pause', [], undefined);
+    await NativeLokdin.pause();
   },
 
   async seekTo(positionMs) {
-    await safeCall('seekTo', [positionMs], undefined);
+    await NativeLokdin.seekTo(positionMs);
   },
 
   async skipNext() {
-    await safeCall('skipNext', [], undefined);
+    await NativeLokdin.skipNext();
   },
 
   async skipPrevious() {
-    await safeCall('skipPrevious', [], undefined);
+    await NativeLokdin.skipPrevious();
   },
 
   async setPlaybackSpeed(speed, pitch = 1.0) {
-    await safeCall('setPlaybackSpeed', [speed, pitch], undefined);
+    await NativeLokdin.setPlaybackSpeed(speed, pitch);
   },
 
   async setRepeatMode(mode) {
-    await safeCall('setRepeatMode', [REPEAT_MODE_CODE[mode]], undefined);
+    await NativeLokdin.setRepeatMode(mode);
   },
 
-  // --- Hardware & Routing ---
+  async setFadeRamp(targetGain, durationMs, curve = 'equal_power') {
+    await NativeLokdin.setFadeRamp?.(targetGain, durationMs, FADE_CURVE_CODE[curve]);
+  },
+
+  // --- Hardware Output & Routing ---
   async setOutputOptions(api, exclusive, bufferBurstMultiplier) {
-    await safeCall(
-      'setOutputOptions',
-      [AUDIO_API_CODE[api], exclusive, bufferBurstMultiplier],
-      undefined
-    );
+    await NativeLokdin.setOutputOptions(AUDIO_API_CODE[api], exclusive, bufferBurstMultiplier);
+  },
+
+  async setHiResRateMatch(enabled) {
+    await NativeLokdin.setHiResRateMatch?.(enabled);
   },
 
   async setAudioFocusEnabled(enabled) {
-    await safeCall('setAudioFocusEnabled', [enabled], undefined);
+    await NativeLokdin.setAudioFocusEnabled(enabled);
   },
 
   async setResumeOnConnect(wired, bluetooth, usb) {
-    await safeCall('setResumeOnConnect', [wired, bluetooth, usb], undefined);
+    await NativeLokdin.setResumeOnConnect(wired, bluetooth, usb);
   },
 
-  // --- Telemetry & Visualizers ---
+  // --- Telemetry & Inspectors ---
   async getPlaybackSnapshot(): Promise<PlaybackSnapshot> {
-    const res = await safeCall('getPlaybackSnapshot', [], null);
-    return {
-      isPlaying: Boolean(res?.isPlaying),
-      positionMs: Number(res?.positionMs ?? 0),
-      durationMs: Number(res?.durationMs ?? 0),
-      currentIndex: Number(res?.currentIndex ?? 0),
-    };
+    return await NativeLokdin.getPlaybackSnapshot();
   },
 
   async getAudioInfo(): Promise<AudioInfoSnapshot> {
-    const res = await safeCall('getAudioInfoSnapshot', [], null);
+    const snap = await NativeLokdin.getAudioInfoSnapshot();
     return {
-      sourceSampleRateHz: Number(res?.sourceSampleRateHz ?? 44100),
-      sourceBitDepth: Number(res?.sourceBitDepth ?? 16),
-      outputSampleRateHz: Number(res?.outputSampleRateHz ?? 48000),
-      outputBitDepth: Number(res?.outputBitDepth ?? 32),
-      outputRoute: res?.outputRoute ?? 'speaker',
-      deviceName: res?.deviceName ?? 'Phone Speaker',
-      audioApi: res?.audioApi ?? 'Oboe Auto',
-      isResampled: Boolean(res?.isResampled ?? true),
+      sourceSampleRateHz: snap.sourceSampleRateHz ?? 44100,
+      sourceBitDepth: snap.sourceBitDepth ?? 16,
+      outputSampleRateHz: snap.outputSampleRateHz ?? 48000,
+      outputBitDepth: snap.outputBitDepth ?? 32,
+      outputRoute: snap.outputRoute ?? 'speaker',
+      deviceName: snap.deviceName ?? 'Phone Speaker',
+      deviceId: snap.deviceId ?? `${snap.outputRoute ?? 'speaker'}:default`,
+      supportedSampleRates: snap.supportedSampleRates ?? [48000],
+      audioApi: snap.audioApi ?? 'Oboe Auto',
+      isResampled: Boolean(snap.isResampled),
     };
+  },
+
+  async getBluetoothCodecInfo(): Promise<BluetoothCodecInfo> {
+    if (!NativeLokdin.getBluetoothCodecInfo) {
+      return {
+        connected: false,
+        deviceName: 'None',
+        codecName: 'Not Connected',
+        sampleRateHz: 48000,
+        bitsPerSample: 16,
+        channelMode: 'Stereo',
+        supportedEncodings: [],
+        supportedSampleRates: [],
+      };
+    }
+    return await NativeLokdin.getBluetoothCodecInfo();
   },
 
   async getPeakAndOverload(): Promise<PeakTelemetry> {
-    const res = await safeCall('getPeakAndOverload', [], null);
-    return {
-      peakL: Number(res?.peakL ?? 0),
-      peakR: Number(res?.peakR ?? 0),
-      overloaded: Boolean(res?.overloaded ?? false),
-    };
+    return await NativeLokdin.getPeakAndOverload();
   },
 
   async getVisualizerSamples(): Promise<number[]> {
-    return safeCall<number[]>('getVisualizerSamples', [], new Array(64).fill(0));
+    return await NativeLokdin.getVisualizerSamples();
   },
 
-  // --- 64-Bit C++ DSP ---
+  // --- Core 64-Bit C++ DSP ---
   async startEngine(sampleRate = 0) {
-    return safeCall<boolean>('startEngine', [sampleRate], false);
+    return await NativeLokdin.startEngine(sampleRate);
   },
 
   async stopEngine() {
-    await safeCall('stopEngine', [], undefined);
+    await NativeLokdin.stopEngine();
   },
 
   async setPreampDb(db) {
-    await safeCall('setPreampDb', [db], undefined);
+    await NativeLokdin.setPreampDb(db);
   },
 
   async setReplayGainDb(db) {
-    await safeCall('setReplayGainDb', [db], undefined);
+    await NativeLokdin.setReplayGainDb(db);
   },
 
   async setHeadroomDb(db) {
-    await safeCall('setHeadroomDb', [db], undefined);
+    await NativeLokdin.setHeadroomDb(db);
   },
 
   async setLimiterEnabled(enabled) {
-    await safeCall('setLimiterEnabled', [enabled], undefined);
+    await NativeLokdin.setLimiterEnabled(enabled);
   },
 
   async setTestToneEnabled(enabled) {
-    await safeCall('setTestToneEnabled', [enabled], undefined);
+    await NativeLokdin.setTestToneEnabled(enabled);
   },
 
-  async updateBand(band: EqBand) {
-    await safeCall(
-      'updateBand',
-      [
-        band.index,
-        FILTER_TYPE_CODE[band.type],
-        band.freqHz,
-        band.gainDb,
-        band.q,
-        band.enabled,
-        CHANNEL_MODE_CODE[band.channel],
-      ],
-      undefined
+  async setSoftwareVolume(linearGain) {
+    await NativeLokdin.setSoftwareVolume?.(linearGain);
+  },
+
+  async updateBand(band) {
+    await NativeLokdin.updateBand(
+      band.index,
+      FILTER_TYPE_CODE[band.type],
+      band.freqHz,
+      band.gainDb,
+      band.q,
+      band.enabled,
+      CHANNEL_CODE[band.channel]
     );
   },
 
-  async setToneBass(tone: ToneControl) {
-    await safeCall('setToneBass', [tone.freqHz, tone.gainDb, tone.q, tone.enabled], undefined);
+  async setToneBass(tone) {
+    await NativeLokdin.setToneBass(tone.freqHz, tone.gainDb, tone.q, tone.enabled);
   },
 
-  async setToneTreble(tone: ToneControl) {
-    await safeCall('setToneTreble', [tone.freqHz, tone.gainDb, tone.q, tone.enabled], undefined);
+  async setToneTreble(tone) {
+    await NativeLokdin.setToneTreble(tone.freqHz, tone.gainDb, tone.q, tone.enabled);
   },
 
   async setStereoX(width) {
-    await safeCall('setStereoX', [width], undefined);
+    await NativeLokdin.setStereoX(width);
   },
 
   async setMono(enabled) {
-    await safeCall('setMono', [enabled], undefined);
+    await NativeLokdin.setMono(enabled);
   },
 
   async setBalance(balance) {
-    await safeCall('setBalance', [balance], undefined);
+    await NativeLokdin.setBalance(balance);
   },
 
-  async setReverb(reverb: ReverbSettings) {
-    await safeCall(
-      'setReverb',
-      [reverb.enabled, reverb.roomSize, reverb.damping, reverb.wetMix, reverb.width],
-      undefined
+  async setReverb(reverb) {
+    await NativeLokdin.setReverb(
+      reverb.enabled,
+      reverb.roomSize,
+      reverb.damping,
+      reverb.wetMix,
+      reverb.width
     );
   },
 
-  async applyDspProfile(profile: DspProfile) {
+  // --- Block 1 Advanced C++ DSP ---
+  async setSubBassSynth(s) {
+    await NativeLokdin.setSubBassSynth?.(s.drive, s.subMix, s.cutoffHz);
+  },
+
+  async setAnalogColor(s) {
+    await NativeLokdin.setAnalogColor?.(s.tubeDrive, s.tapeDrive, s.exciterMix);
+  },
+
+  async setMultibandComp(s) {
+    await NativeLokdin.setMultibandComp?.(
+      s.lowThreshDb,
+      s.midThreshDb,
+      s.highThreshDb,
+      s.ratio,
+      s.makeupDb,
+      s.mix
+    );
+  },
+
+  async setSpatialFx(s) {
+    await NativeLokdin.setSpatialFx?.(s.crossfeedAmount, s.haasMs, s.invertL, s.invertR);
+  },
+
+  async setLoudness(amount) {
+    await NativeLokdin.setLoudness?.(amount);
+  },
+
+  async setOutputHygiene(dcBlocker, dither) {
+    await NativeLokdin.setOutputHygiene?.(dcBlocker, dither);
+  },
+
+  async setDspBypass(bypass, loudnessMatched) {
+    await NativeLokdin.setDspBypass?.(bypass, loudnessMatched);
+  },
+
+  async applyFullDspState(state: FullDspState) {
     await Promise.all([
-      this.setPreampDb(profile.preampDb),
-      this.setReplayGainDb(profile.replayGainDb),
-      this.setHeadroomDb(profile.headroomDb),
-      this.setLimiterEnabled(profile.limiterEnabled),
-      this.setToneBass(profile.bassTone),
-      this.setToneTreble(profile.trebleTone),
-      this.setStereoX(profile.stereoX),
-      this.setMono(profile.mono),
-      this.setBalance(profile.balance),
-      this.setReverb(profile.reverb),
-      ...profile.bands.map((b) => this.updateBand(b)),
+      this.setPreampDb(state.preampDb),
+      this.setHeadroomDb(state.headroomDb),
+      this.setLimiterEnabled(state.limiterEnabled),
+      this.setToneBass(state.bassTone),
+      this.setToneTreble(state.trebleTone),
+      this.setStereoX(state.stereoX),
+      this.setMono(state.mono),
+      this.setBalance(state.balance),
+      this.setReverb(state.reverb),
+      this.setSubBassSynth(state.subBass),
+      this.setAnalogColor(state.analogColor),
+      this.setMultibandComp(state.multibandComp),
+      this.setSpatialFx(state.spatialFx),
+      this.setLoudness(state.loudness),
+      this.setOutputHygiene(state.dcBlocker, state.dither),
+      ...state.bands.map((b) =>
+        this.updateBand({ ...b, enabled: state.eqEnabled && b.enabled })
+      ),
     ]);
   },
 
-  // --- Library, CUE, Lyrics & Playlists ---
+  // --- Library, Tag Editor, Lyrics, ReplayGain & Persistent App Storage ---
   async getMusicFolders(): Promise<MusicFolder[]> {
-    return safeCall<MusicFolder[]>('getMusicFolders', [], []);
+    return await NativeLokdin.getMusicFolders();
   },
 
   async scanLibrary(allowedFolders, minDurationMs = 5000): Promise<ScannedTrack[]> {
-    return safeCall<ScannedTrack[]>('scanLibrary', [allowedFolders, minDurationMs], []);
-  },
-
-  async parseCueFile(cuePath): Promise<ScannedTrack[]> {
-    return safeCall<ScannedTrack[]>('parseCueFile', [cuePath], []);
+    return await NativeLokdin.scanLibrary(allowedFolders, minDurationMs);
   },
 
   async getSidecarLyrics(trackPath) {
-    return safeCall<string | null>('getSidecarLyrics', [trackPath], null);
+    return await NativeLokdin.getSidecarLyrics(trackPath);
+  },
+
+  async saveSidecarLyrics(trackPath, lrcContent) {
+    return Boolean(await NativeLokdin.saveSidecarLyrics?.(trackPath, lrcContent));
+  },
+
+  async getDetailedTrackInfo(uri, path): Promise<DetailedTrackInfo | null> {
+    if (!NativeLokdin.getDetailedTrackInfo) return null;
+    const info = await NativeLokdin.getDetailedTrackInfo(uri, path);
+    if (!info || info.error) return null;
+    return info as DetailedTrackInfo;
+  },
+
+  async updateTrackMetadata(uri, path, patch) {
+    if (!NativeLokdin.updateTrackMetadata) return false;
+    return Boolean(
+      await NativeLokdin.updateTrackMetadata(
+        uri,
+        path,
+        patch.title ?? null,
+        patch.artist ?? null,
+        patch.album ?? null,
+        patch.genre ?? null,
+        patch.year ?? null
+      )
+    );
   },
 
   async getEmbeddedArtworkBase64(uri) {
-    return safeCall<string | null>('getEmbeddedArtworkBase64', [uri], null);
+    return await NativeLokdin.getEmbeddedArtworkBase64(uri);
   },
 
-  async parsePlaylistContent(content): Promise<StreamEntry[]> {
-    return safeCall<StreamEntry[]>('parsePlaylistContent', [content], []);
+  async readReplayGainDb(trackPath, preferAlbum = false) {
+    if (!NativeLokdin.readReplayGainDb) return null;
+    return await NativeLokdin.readReplayGainDb(trackPath, preferAlbum);
   },
 
-  async readTextFile(filePath) {
-    return safeCall<string | null>('readTextFile', [filePath], null);
+  async parsePlaylistStreams(content): Promise<StreamEntry[]> {
+    return await NativeLokdin.parsePlaylistStreams(content);
   },
 
-  async writeTextFile(filePath, content) {
-    return safeCall<boolean>('writeTextFile', [filePath, content], false);
+  async writeAppFile(fileName, content) {
+    if (!NativeLokdin.writeAppFile) return false;
+    return Boolean(await NativeLokdin.writeAppFile(fileName, content));
+  },
+
+  async readAppFile(fileName) {
+    if (!NativeLokdin.readAppFile) return null;
+    return await NativeLokdin.readAppFile(fileName);
   },
 };
-
-/**
- * Resolves active DSP profile using strict precedence:
- * Output -> Device -> Per-Track override.
- */
-export function resolveActiveDspProfile(
-  profiles: DspProfile[],
-  outputRoute: string,
-  deviceName: string,
-  trackId?: string
-): DspProfile | undefined {
-  if (trackId) {
-    const trackMatch = profiles.find((p) => p.scope === 'track' && p.scopeKey === trackId);
-    if (trackMatch) return trackMatch;
-  }
-  const deviceMatch = profiles.find(
-    (p) => p.scope === 'device' && p.scopeKey.toLowerCase() === deviceName.toLowerCase()
-  );
-  if (deviceMatch) return deviceMatch;
-
-  return profiles.find((p) => p.scope === 'output' && p.scopeKey === outputRoute);
-}

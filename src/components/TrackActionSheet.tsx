@@ -1,16 +1,17 @@
 // src/components/TrackActionSheet.tsx
 import { useState } from 'react';
 import {
-    Modal,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
 import type { ScannedTrack } from '../audio/engineContract';
 import { formatDurationMs } from '../audio/libraryUtils';
+import { DEFAULT_VIBE_TAGS } from '../audio/lokdinIdentity';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { TrackArtwork } from './TrackArtwork';
 
@@ -31,6 +32,8 @@ export function TrackActionSheet({ track, onClose }: TrackActionSheetProps) {
     trackMeta,
     setTrackRating,
     toggleFavorite,
+    vibeTagsByTrack,
+    toggleTrackVibeTag,
   } = useLokdinApp();
 
   const [pickingPlaylist, setPickingPlaylist] = useState(false);
@@ -41,7 +44,9 @@ export function TrackActionSheet({ track, onClose }: TrackActionSheetProps) {
 
   const meta = trackMeta[track.id];
   const rating = meta?.rating ?? 0;
-  const isFav = playlists.find((p) => p.id === 'pl_favorites')?.trackIds.includes(track.id) ?? false;
+  const trackVibes = vibeTagsByTrack[track.id] ?? [];
+  const isFav =
+    playlists.find((p) => p.id === 'pl_favorites')?.trackIds.includes(track.id) ?? false;
 
   const closeAll = () => {
     setPickingPlaylist(false);
@@ -156,12 +161,52 @@ export function TrackActionSheet({ track, onClose }: TrackActionSheetProps) {
                 <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>Rating</Text>
                 <View style={styles.stars}>
                   {[1, 2, 3, 4, 5].map((star) => (
-                    <Pressable key={star} onPress={() => setTrackRating(track.id, star === rating ? 0 : star)}>
+                    <Pressable
+                      key={star}
+                      onPress={() => setTrackRating(track.id, star === rating ? 0 : star)}
+                    >
                       <Text style={{ fontSize: 22, color: star <= rating ? theme.accent : theme.textMuted }}>
                         ★
                       </Text>
                     </Pressable>
                   ))}
+                </View>
+              </View>
+
+              {/* Vibe Crate Tags */}
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>VIBE CRATE TAGS</Text>
+                <View style={styles.vibeGrid}>
+                  {DEFAULT_VIBE_TAGS.map((tag) => {
+                    const active = trackVibes.includes(tag);
+                    return (
+                      <Pressable
+                        key={tag}
+                        onPress={() => {
+                          toggleTrackVibeTag(track.id, tag);
+                          setFeedback(active ? `Removed "${tag}"` : `Tagged "${tag}"`);
+                        }}
+                        style={[
+                          styles.vibeChip,
+                          {
+                            backgroundColor: active ? theme.accent : theme.surfaceAlt,
+                            borderColor: active ? theme.accent : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? dspThemeTokens.accentText : theme.text,
+                            fontSize: 11,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {tag}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </View>
 
@@ -222,7 +267,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   title: { fontSize: 15, fontWeight: '800' },
   favBtn: { padding: 6 },
-  sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+  sectionLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1 },
   newPlRow: { flexDirection: 'row', gap: 8 },
   input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
   createBtn: { borderRadius: 10, paddingHorizontal: 14, justifyContent: 'center' },
@@ -236,14 +281,15 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   stars: { flexDirection: 'row', gap: 8 },
+  vibeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  vibeChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 6,
+    paddingVertical: 11,
   },
   actionText: { fontSize: 14, fontWeight: '700' },
   infoBox: { borderWidth: 1, borderRadius: 10, padding: 10 },

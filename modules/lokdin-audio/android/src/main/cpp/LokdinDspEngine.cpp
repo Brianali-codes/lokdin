@@ -36,7 +36,6 @@ bool LokdinDspEngine::startWithOptions(
 
     oboe::Result res = builder.openStream(stream_);
     if (res != oboe::Result::OK && exclusive) {
-        // Fallback to Shared if device rejects Exclusive
         builder.setSharingMode(oboe::SharingMode::Shared);
         res = builder.openStream(stream_);
     }
@@ -109,6 +108,17 @@ void LokdinDspEngine::setFadeRamp(float targetGain, float durationMs, int32_t cu
     fadeTarget_.store(std::max(0.0f, std::min(1.0f, targetGain)), std::memory_order_relaxed);
     fadeDurationMs_.store(std::max(2.0f, std::min(12000.0f, durationMs)), std::memory_order_relaxed);
     fadeCurveType_.store(std::max(0, std::min(2, curveType)), std::memory_order_relaxed);
+}
+
+void LokdinDspEngine::triggerCrossfade(float durationMs, int32_t curveType) noexcept {
+    if (durationMs <= 10.0f) {
+        crossfadeActive_.store(false, std::memory_order_relaxed);
+        return;
+    }
+    crossfadeDurationMs_.store(std::max(100.0f, std::min(12000.0f, durationMs)), std::memory_order_relaxed);
+    crossfadeCurveType_.store(std::max(0, std::min(2, curveType)), std::memory_order_relaxed);
+    crossfadeResetReq_.store(true, std::memory_order_release);
+    crossfadeActive_.store(true, std::memory_order_release);
 }
 
 void LokdinDspEngine::setSoftwareVolume(float linearGain) noexcept {
@@ -247,7 +257,6 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     auto* out = static_cast<float*>(audioData);
     const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
 
-    // Snapshot atomic parameters once per callback
     const double masterGain =
         static_cast<double>(preampLinear_.load(std::memory_order_relaxed)) *
         static_cast<double>(replayGainLinear_.load(std::memory_order_relaxed)) *
@@ -259,6 +268,14 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     const double fadeMs = static_cast<double>(fadeDurationMs_.load(std::memory_order_relaxed));
     const int32_t fadeCurve = fadeCurveType_.load(std::memory_order_relaxed);
     const double fadeStep = 1.0 / std::max(1.0, sr * (fadeMs * 0.001));
+
+    if (crossfadeResetReq_.exchange(false, std::memory_order_acquire)) {
+        crossfadeProgress_ = 0.0;
+    }
+    bool xfActive = crossfadeActive_.load(std::memory_order_acquire);
+    const double xfMs = static_cast<double>(crossfadeDurationMs_.load(std::memory_order_relaxed));
+    const int32_t xfCurve = crossfadeCurveType_.load(std::memory_order_relaxed);
+    const double xfStep = 1.0 / std::max(1.0, sr * (xfMs * 0.001));
 
     const FilterBank& bank = banks_[activeBank_.load(std::memory_order_acquire)];
     const BiquadCoeffs& bassC = bassCoeffs_[activeBass_.load(std::memory_order_acquire)];
@@ -324,18 +341,48 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             dryR = static_cast<double>(stereoFrame[1]);
         }
 
+        // True Overlapping Crossfade Mix (Incoming Deck + Outgoing Deck)
+        if (!tone && xfActive) {
+            float xfFrame[2] = {0.0f, 0.0f};
+            double outL = 0.0, outR = 0.0;
+            if (crossfadeRingBuffer_.read(xfFrame, 2) == 2) {
+                outL = static_cast<double>(xfFrame[0]);
+                outR = static_cast<double>(xfFrame[1]);
+            }
+
+            const double t = std::min(1.0, crossfadeProgress_);
+            double gainIn = t;
+            double gainOut = 1.0 - t;
+            if (xfCurve == 1) {
+                gainIn = std::sin(t * (M_PI * 0.5));
+                gainOut = std::cos(t * (M_PI * 0.5));
+            } else if (xfCurve == 2) {
+                gainIn = t * t;
+                gainOut = (1.0 - t) * (1.0 - t);
+            }
+
+            dryL = dryL * gainIn + outL * gainOut;
+            dryR = dryR * gainIn + outR * gainOut;
+
+            crossfadeProgress_ += xfStep;
+            if (crossfadeProgress_ >= 1.0) {
+                xfActive = false;
+                crossfadeActive_.store(false, std::memory_order_relaxed);
+                crossfadeRingBuffer_.clear();
+            }
+        }
+
         if (useDc) {
             dcBlocker_.process(dryL, dryR, sr);
         }
 
-        // Track dry RMS for loudness-matched A/B bypass
         const double drySq = 0.5 * (dryL * dryL + dryR * dryR);
         dryRms_ += 0.0004 * (drySq - dryRms_);
 
         double l = dryL * masterGain;
         double r = dryR * masterGain;
 
-        // 1. 64-Band EQ (supports LR, Left, Right, MidOnly, SideOnly)
+        // 1. 64-Band EQ (LR, Left, Right, MidOnly, SideOnly)
         for (int32_t b = 0; b < bank.activeCount; ++b) {
             const auto& c = bank.bands[b];
             if (!c.enabled) continue;
@@ -361,7 +408,7 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             }
         }
 
-        // 2. Tone Shelves + Fletcher-Munson Loudness
+        // 2. Tone Shelves + Loudness
         if (bassC.enabled) {
             l = processBiquad(l, bassC, bassStateL_);
             r = processBiquad(r, bassC, bassStateR_);
@@ -377,16 +424,11 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = processBiquad(r, loudHighC, loudHighR_);
         }
 
-        // 3. Psychoacoustic Sub-Bass Harmonic Synth
+        // 3. Sub-Bass Synth, 3-Band Comp, Analog Color, Spatial, Reverb
         subBass_.process(l, r, sr, subDrive, subMix, subCut);
-
-        // 4. 3-Band Multiband Compressor
         multibandComp_.process(l, r, sr, cLow, cMid, cHigh, cRatio, cMakeup, cMix);
-
-        // 5. Analog Tube / Tape / Aural Exciter
         colorizer_.process(l, r, sr, tubeD, tapeD, excMix);
 
-        // 6. StereoX Mid-Side Expansion
         if (std::abs(stereoWidth - 1.0) > 0.001) {
             const double mid = (l + r) * 0.5;
             const double side = (l - r) * 0.5 * stereoWidth;
@@ -394,10 +436,8 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = mid - side;
         }
 
-        // 7. BS2B Crossfeed, Haas 3D Widener & Phase Flip
         spatialFx_.process(l, r, sr, cfAmt, haas, invL, invR);
 
-        // 8. Mono & L/R Balance
         if (mono) {
             const double m = (l + r) * 0.5;
             l = m;
@@ -407,12 +447,10 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r *= balR;
         }
 
-        // 9. Stereo Reverb
         if (revOn) {
             reverb_.process(l, r, revRoom, revDamp, revWet, revWidth);
         }
 
-        // Track wet RMS for Loudness-Matched A/B Bypass
         const double wetSq = 0.5 * (l * l + r * r);
         wetRms_ += 0.0004 * (wetSq - wetRms_);
 
@@ -425,7 +463,6 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = dryR * matchGain;
         }
 
-        // 10. Limiter & Overload Detection
         if (std::abs(l) > 0.99 || std::abs(r) > 0.99) {
             localOverload = true;
         }
@@ -434,15 +471,14 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = std::tanh(r);
         }
 
-        // 11. Click-Free Micro-Fade + Software Micro-Volume + TPDF Dither
         if (fadeProgress_ < targetFade) fadeProgress_ = std::min(targetFade, fadeProgress_ + fadeStep);
         else if (fadeProgress_ > targetFade) fadeProgress_ = std::max(targetFade, fadeProgress_ - fadeStep);
 
         double shapedFade = fadeProgress_;
         if (fadeCurve == 1) {
-            shapedFade = std::sin(fadeProgress_ * (M_PI * 0.5)); // Equal-Power
+            shapedFade = std::sin(fadeProgress_ * (M_PI * 0.5));
         } else if (fadeCurve == 2) {
-            shapedFade = fadeProgress_ * fadeProgress_; // Exponential
+            shapedFade = fadeProgress_ * fadeProgress_;
         }
         fadeGain_ = shapedFade;
 

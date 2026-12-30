@@ -100,6 +100,7 @@ public:
     void setMutedFade(bool muted) noexcept;
     void setSoftwareVolume(float linearGain) noexcept;
     void setFadeRamp(float targetGain, float durationMs, int32_t curveType) noexcept;
+    void triggerCrossfade(float durationMs, int32_t curveType) noexcept;
 
     // 64-Band EQ & Tone
     void updateBand(
@@ -115,7 +116,7 @@ public:
     void setBalance(float balance) noexcept;
     void setReverb(bool enabled, float roomSize, float damping, float wetMix, float width) noexcept;
 
-    // Block 1 Advanced DSP
+    // Advanced DSP
     void setSubBassSynth(float drive, float subMix, float cutoffHz) noexcept;
     void setAnalogColor(float tubeDrive, float tapeDrive, float exciterMix) noexcept;
     void setMultibandComp(
@@ -127,12 +128,18 @@ public:
     void setOutputHygiene(bool dcBlocker, bool dither) noexcept;
     void setDspBypass(bool bypass, bool loudnessMatched) noexcept;
 
-    // Ring Buffer
+    // Dual-Deck Ring Buffers
     void pushPcm(const float* samples, int32_t numSamples) noexcept {
         ringBuffer_.write(samples, static_cast<size_t>(numSamples));
     }
     void clearBuffer() noexcept {
         ringBuffer_.clear();
+    }
+    void pushCrossfadePcm(const float* samples, int32_t numSamples) noexcept {
+        crossfadeRingBuffer_.write(samples, static_cast<size_t>(numSamples));
+    }
+    void clearCrossfadeBuffer() noexcept {
+        crossfadeRingBuffer_.clear();
     }
 
     // Telemetry
@@ -150,7 +157,7 @@ public:
 private:
     std::shared_ptr<oboe::AudioStream> stream_;
     std::atomic<int32_t> sampleRate_{48000};
-    std::atomic<int32_t> activeAudioApi_{0}; // 0=Auto, 1=AAudio, 2=OpenSLES
+    std::atomic<int32_t> activeAudioApi_{0};
 
     // Gain & Transport
     std::atomic<float> preampLinear_{1.0f};
@@ -162,7 +169,7 @@ private:
     std::atomic<bool> mutedFade_{false};
     std::atomic<float> fadeTarget_{1.0f};
     std::atomic<float> fadeDurationMs_{12.0f};
-    std::atomic<int32_t> fadeCurveType_{1}; // 1=EqualPower default
+    std::atomic<int32_t> fadeCurveType_{1};
 
     // Double-buffered 64-band EQ
     FilterBank banks_[2];
@@ -230,7 +237,15 @@ private:
     StereoReverb reverb_{};
     TpdfDither dither_{};
 
+    // Dual-Deck Ring Buffers & Crossfade State
     PcmRingBuffer ringBuffer_{};
+    PcmRingBuffer crossfadeRingBuffer_{};
+    std::atomic<bool> crossfadeActive_{false};
+    std::atomic<bool> crossfadeResetReq_{false};
+    std::atomic<float> crossfadeDurationMs_{3000.0f};
+    std::atomic<int32_t> crossfadeCurveType_{1};
+    double crossfadeProgress_ = 1.0;
+
     double testPhase_ = 0.0;
     double fadeGain_ = 1.0;
     double fadeProgress_ = 1.0;
