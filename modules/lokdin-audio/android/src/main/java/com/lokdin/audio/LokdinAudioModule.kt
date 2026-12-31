@@ -103,6 +103,54 @@ class LokdinAudioModule : Module() {
             if (ctx != null) LokdinPlaybackService.setRepeatMode(ctx, mode)
         }
 
+
+        AsyncFunction("setShuffleEnabled") { enabled: Boolean ->
+            val ctx = appContext.reactContext
+            if (ctx != null) LokdinPlaybackService.setShuffleEnabled(ctx, enabled)
+        }
+
+        AsyncFunction("setFavoriteState") { isFavorite: Boolean ->
+            LokdinPlaybackService.setFavoriteState(isFavorite)
+        }
+
+        AsyncFunction("consumeFavoriteToggle") {
+            LokdinPlaybackService.consumePendingFavoriteToggle()
+        }
+
+        AsyncFunction("hasAllFilesAccess") {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.os.Environment.isExternalStorageManager()
+            } else {
+                true
+            }
+        }
+
+        AsyncFunction("requestAllFilesAccess") {
+            val ctx = appContext.reactContext ?: return@AsyncFunction false
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                return@AsyncFunction true
+            }
+            if (android.os.Environment.isExternalStorageManager()) {
+                return@AsyncFunction true
+            }
+            runCatching {
+                val intent = android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.parse("package:${ctx.packageName}")
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            }.getOrElse {
+                runCatching {
+                    val fallback = android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(fallback)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
         // --- Hardware Output, Crossfade, Audio Focus & Resume on Connect ---
         AsyncFunction("setOutputOptions") { audioApi: Int, exclusive: Boolean, bufferBurstMultiplier: Int ->
             LokdinPlaybackService.oboeProcessor.preferredAudioApi = audioApi

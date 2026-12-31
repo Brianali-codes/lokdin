@@ -208,6 +208,11 @@ export interface LokdinAudioEngineContract {
   skipPrevious(): Promise<void>;
   setPlaybackSpeed(speed: number, pitch?: number): Promise<void>;
   setRepeatMode(mode: 0 | 1 | 2): Promise<void>;
+  setShuffleEnabled?(enabled: boolean): Promise<void>;
+  setFavoriteState?(isFavorite: boolean): Promise<void>;
+  consumeFavoriteToggle?(): Promise<string | null>;
+  hasAllFilesAccess?(): Promise<boolean>;
+  requestAllFilesAccess?(): Promise<boolean>;
   setFadeRamp(targetGain: number, durationMs: number, curve?: FadeCurveType): Promise<void>;
   setCrossfade(durationMs: number, curve: FadeCurveType): Promise<void>;
   getCrossfadeMs(): number;

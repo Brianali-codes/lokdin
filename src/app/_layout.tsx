@@ -1,7 +1,15 @@
 // src/app/_layout.tsx
-type DockTabBarProps = { state: { index: number; routes: { name: string }[] }; navigation: { navigate: (name: string) => void } };
-import { BlurView } from 'expo-blur';
-import { Tabs } from 'expo-router';
+import {
+  Montserrat_400Regular,
+  Montserrat_500Medium,
+  Montserrat_600SemiBold,
+  Montserrat_700Bold,
+  Montserrat_800ExtraBold,
+  Montserrat_900Black,
+  useFonts,
+} from '@expo-google-fonts/montserrat';
+import { installGlobalMontserrat } from '../theme/typography';
+import { Tabs, useRouter } from 'expo-router';
 import { Home, Library, ListMusic, Search } from 'lucide-react-native';
 import { memo, useEffect } from 'react';
 import {
@@ -14,157 +22,117 @@ import {
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { DockedSpotifyMiniPlayer } from '../components/MiniPlayerBar';
 import { LokdinAppProvider, useLokdinApp } from '../context/LokdinAppContext';
 import { hapticTap } from '../utils/haptics';
 
-const LEFT_TABS = [
+type DockTabBarProps = {
+  state: { index: number; routes: { name: string }[] };
+  navigation?: { navigate: (name: string) => void };
+};
+
+const MAIN_TABS = [
   { name: 'index', label: 'Home', Icon: Home },
   { name: 'library', label: 'Library', Icon: Library },
   { name: 'playlists', label: 'Playlists', Icon: ListMusic },
 ] as const;
-
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-const DockTabButton = memo(function DockTabButton({
-  label,
-  Icon,
-  focused,
-  accent,
-  onPress,
-}: {
-  label: string;
-  Icon: typeof Home;
-  focused: boolean;
-  accent: string;
-  onPress: () => void;
-}) {
-  const scale = useSharedValue(1);
-
-  const animStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-
-  return (
-    <AnimatedPressable
-      onPressIn={() => {
-        scale.value = withSpring(0.92, { damping: 16, stiffness: 320 });
-      }}
-      onPressOut={() => {
-        scale.value = withSpring(1, { damping: 14, stiffness: 280 });
-      }}
-      onPress={() => {
-        hapticTap();
-        onPress();
-      }}
-      style={[
-        styles.pillTabBtn,
-        focused && {
-          backgroundColor: accent,
-          shadowColor: accent,
-          shadowOpacity: 0.45,
-          shadowRadius: 10,
-          elevation: 6,
-        },
-        animStyle,
-      ]}
-    >
-      <Icon
-        size={17}
-        color={focused ? '#FFFFFF' : '#9A9AA3'}
-        strokeWidth={focused ? 2.4 : 1.9}
-      />
-      {focused && (
-        <Text style={styles.pillLabel} numberOfLines={1}>
-          {label}
-        </Text>
-      )}
-    </AnimatedPressable>
-  );
-});
 
 const SplitFloatingDock = memo(function SplitFloatingDock({
   state,
   navigation,
 }: DockTabBarProps) {
   const { theme } = useLokdinApp();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const activeRouteName = state.routes[state.index]?.name ?? 'index';
   const bottomOffset = Math.max(12, insets.bottom + 8);
-  const searchActive = activeRouteName === 'search';
 
-  const searchScale = useSharedValue(1);
-  const searchAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: searchScale.value }],
-  }));
+  if (activeRouteName === 'player') return null;
+
+  const goTo = (name: string) => {
+    hapticTap();
+    if (navigation?.navigate) {
+      navigation.navigate(name);
+    } else {
+      router.navigate((name === 'index' ? '/' : `/${name}`) as '/');
+    }
+  };
+
+  const searchFocused = activeRouteName === 'search';
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.dockRow, { bottom: bottomOffset }]}
+      style={[styles.dockWrapper, { bottom: bottomOffset }]}
     >
-      {/* Left Frosted Glass Pill: Home • Library • Playlists */}
-      <View style={styles.leftPillShadow}>
-        <BlurView intensity={75} tint="dark" style={styles.leftPillBlur}>
-          <View style={styles.leftPillInner}>
-            {LEFT_TABS.map((t) => (
-              <DockTabButton
-                key={t.name}
-                label={t.label}
-                Icon={t.Icon}
-                focused={activeRouteName === t.name}
-                accent={theme.accent}
-                onPress={() => navigation.navigate(t.name)}
-              />
-            ))}
-          </View>
-        </BlurView>
-      </View>
+      {/* Floating Mini-Player Pill */}
+      <DockedSpotifyMiniPlayer />
 
-      {/* Right Standalone Frosted Search Orb */}
-      <AnimatedPressable
-        onPressIn={() => {
-          searchScale.value = withSpring(0.9, { damping: 16, stiffness: 320 });
-        }}
-        onPressOut={() => {
-          searchScale.value = withSpring(1, { damping: 14, stiffness: 280 });
-        }}
-        onPress={() => {
-          hapticTap();
-          navigation.navigate('search');
-        }}
-        style={[
-          styles.searchShadow,
-          searchActive && {
-            shadowColor: theme.accent,
-            shadowOpacity: 0.55,
-          },
-          searchAnimStyle,
-        ]}
-      >
-        <BlurView intensity={75} tint="dark" style={styles.searchBlur}>
-          <View
-            style={[
-              styles.searchInner,
-              searchActive && {
-                backgroundColor: theme.accent,
-                borderColor: 'rgba(255,255,255,0.28)',
-              },
-            ]}
+      {/* Split Floating Bottom Row: [Home | Library | Playlists]  (Search) */}
+      <View pointerEvents="box-none" style={styles.splitRow}>
+        <View style={styles.mainPillWrap}>
+          <LiquidGlassSurface
+            radius={34}
+            backgroundColorOverride={theme.dockBg}
+            contentStyle={styles.mainPillInner}
+          >
+            {MAIN_TABS.map(({ name, label, Icon }) => {
+              const focused = activeRouteName === name;
+              const iconCol = focused ? theme.pillActiveText : theme.textMuted;
+              return (
+                <Pressable
+                  key={name}
+                  onPress={() => goTo(name)}
+                  style={[
+                    styles.tabPillItem,
+                    focused && { backgroundColor: theme.pillActiveBg },
+                  ]}
+                >
+                  <Icon
+                    size={21}
+                    color={iconCol}
+                    strokeWidth={focused ? 2.3 : 1.8}
+                  />
+                  <Text
+                    style={[
+                      styles.tabLabel,
+                      { color: iconCol, fontFamily: theme.fontFamily },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </LiquidGlassSurface>
+        </View>
+
+        {/* Detached Floating Search Circle on the Right */}
+        <Pressable onPress={() => goTo('search')}>
+          <LiquidGlassSurface
+            radius={30}
+            backgroundColorOverride={
+              searchFocused ? theme.accent : theme.dockBg
+            }
+            contentStyle={styles.searchCircleInner}
           >
             <Search
-              size={21}
-              color={searchActive ? '#FFFFFF' : '#E4E4E7'}
-              strokeWidth={searchActive ? 2.5 : 2}
+              size={22}
+              color={
+                searchFocused
+                  ? theme.isLight
+                    ? '#FFFFFF'
+                    : '#090B0E'
+                  : theme.text
+              }
+              strokeWidth={searchFocused ? 2.5 : 2}
             />
-          </View>
-        </BlurView>
-      </AnimatedPressable>
+          </LiquidGlassSurface>
+        </Pressable>
+      </View>
     </View>
   );
 });
@@ -172,8 +140,6 @@ const SplitFloatingDock = memo(function SplitFloatingDock({
 function LokdinTabs() {
   const { theme } = useLokdinApp();
   const insets = useSafeAreaInsets();
-  const isLightTheme =
-    theme.id === 'vinyl' || theme.id === 'neumorphic' || theme.id === 'sketch';
 
   useEffect(() => {
     if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
@@ -183,24 +149,31 @@ function LokdinTabs() {
     }
   }, []);
 
-  const bottomOffset = Math.max(12, insets.bottom + 8);
-
   return (
-    <>
-      <StatusBar barStyle={isLightTheme ? 'dark-content' : 'light-content'} />
+    <View style={{ flex: 1, backgroundColor: theme.bg }}>
+      <StatusBar barStyle={theme.isLight ? 'dark-content' : 'light-content'} />
       <Tabs
         tabBar={(props) => <SplitFloatingDock {...props} />}
         detachInactiveScreens={false}
-        screenOptions={{
-          headerShown: false,
-          lazy: false,
-          freezeOnBlur: true,
-          animation: 'none',
-          sceneStyle: {
-            backgroundColor: theme.bg,
-            paddingTop: insets.top,
-            paddingBottom: 76 + bottomOffset,
-          },
+        screenOptions={({ route }) => {
+          const isPlayer = route.name === 'player';
+          return {
+            headerShown: false,
+            lazy: false,
+            freezeOnBlur: true,
+            animation: 'none',
+            tabBarStyle: {
+              backgroundColor: 'transparent',
+              borderTopWidth: 0,
+              elevation: 0,
+              position: 'absolute',
+            },
+            sceneStyle: {
+              backgroundColor: theme.bg,
+              paddingTop: isPlayer ? 0 : insets.top,
+              paddingBottom: 0,
+            },
+          };
         }}
       >
         <Tabs.Screen name="index" options={{ title: 'Home' }} />
@@ -208,13 +181,25 @@ function LokdinTabs() {
         <Tabs.Screen name="playlists" options={{ title: 'Playlists' }} />
         <Tabs.Screen name="search" options={{ title: 'Search' }} />
         <Tabs.Screen name="dsp" options={{ href: null }} />
+        <Tabs.Screen name="player" options={{ href: null }} />
         <Tabs.Screen name="lyrics" options={{ href: null }} />
       </Tabs>
-    </>
+    </View>
   );
 }
 
+installGlobalMontserrat();
+
 export default function RootLayout() {
+  const [fontsLoaded] = useFonts({
+    Montserrat_400Regular,
+    Montserrat_500Medium,
+    Montserrat_600SemiBold,
+    Montserrat_700Bold,
+    Montserrat_800ExtraBold,
+    Montserrat_900Black,
+  });
+  if (!fontsLoaded) return null;
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <LokdinAppProvider>
@@ -225,76 +210,46 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
-  dockRow: {
+  dockWrapper: {
     position: 'absolute',
-    left: 16,
-    right: 16,
+    left: 0,
+    right: 0,
+    backgroundColor: 'transparent',
+  },
+  splitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 14,
+    backgroundColor: 'transparent',
+  },
+  mainPillWrap: {
+    flex: 1,
+    backgroundColor: 'transparent',
+  },
+  mainPillInner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    height: 60,
   },
-  leftPillShadow: {
+  tabPillItem: {
     flex: 1,
-    borderRadius: 32,
-    elevation: 16,
-    shadowColor: '#000',
-    shadowOpacity: 0.36,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-  },
-  leftPillBlur: {
-    borderRadius: 32,
-    overflow: 'hidden',
-  },
-  leftPillInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(18, 18, 22, 0.78)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.11)',
-    borderRadius: 32,
-    padding: 5,
-    gap: 4,
-  },
-  pillTabBtn: {
-    flex: 1,
-    height: 48,
-    borderRadius: 24,
-    flexDirection: 'row',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    borderRadius: 28,
+    gap: 3,
   },
-  pillLabel: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.2,
+  tabLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
   },
-  searchShadow: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    elevation: 16,
-    shadowColor: '#000',
-    shadowOpacity: 0.36,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-  },
-  searchBlur: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    overflow: 'hidden',
-  },
-  searchInner: {
-    flex: 1,
-    borderRadius: 29,
-    backgroundColor: 'rgba(18, 18, 22, 0.78)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.11)',
+  searchCircleInner: {
+    width: 60,
+    height: 60,
     alignItems: 'center',
     justifyContent: 'center',
   },

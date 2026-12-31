@@ -4,10 +4,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
-import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -19,10 +19,13 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -32,21 +35,30 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
 
-    private val playerListener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            triggerNotificationUpdate()
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            triggerNotificationUpdate()
-        }
-
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            triggerNotificationUpdate()
-        }
+    private fun buildShuffleButton(enabled: Boolean): CommandButton {
+        return CommandButton.Builder()
+            .setDisplayName(if (enabled) "Shuffle On" else "Shuffle Off")
+            .setIconResId(if (enabled) R.drawable.ic_lokdin_shuffle_on else R.drawable.ic_lokdin_shuffle_off)
+            .setSessionCommand(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
+            .build()
     }
 
-    private fun loadAutoTracks(): List<Map<String, Any?>> {
+    private fun buildFavoriteButton(isFav: Boolean): CommandButton {
+        return CommandButton.Builder()
+            .setDisplayName(if (isFav) "Remove Favorite" else "Favorite")
+            .setIconResId(if (isFav) R.drawable.ic_lokdin_fav_on else R.drawable.ic_lokdin_fav_off)
+            .setSessionCommand(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+            .build()
+    }
+
+    private fun buildCustomButtons(player: Player): ImmutableList<CommandButton> {
+        return ImmutableList.of(
+            buildShuffleButton(player.shuffleModeEnabled),
+            buildFavoriteButton(currentTrackFavorite)
+        )
+    }
+
+    private fun loadAutoTracks(): List> {
         return try {
             LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
         } catch (_: Exception) {
@@ -55,6 +67,43 @@ class LokdinPlaybackService : MediaLibraryService() {
     }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                CMD_TOGGLE_SHUFFLE -> {
+                    val player = session.player
+                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    refreshNotificationButtons()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CMD_TOGGLE_FAVORITE -> {
+                    currentTrackFavorite = !currentTrackFavorite
+                    pendingFavoriteToggleUri = session.player.currentMediaItem?.mediaId ?: ""
+                    refreshNotificationButtons()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -100,14 +149,12 @@ class LokdinPlaybackService : MediaLibraryService() {
             if (parentId == "lokdin_all_songs") {
                 val scanned = loadAutoTracks()
                 val items = ArrayList<MediaItem>()
-
                 for (t in scanned.take(200)) {
                     val uri = t["uri"] as? String ?: continue
                     val title = (t["title"] as? String).orEmpty().ifBlank { "Unknown Title" }
                     val artist = (t["artist"] as? String).orEmpty()
                     val album = (t["album"] as? String).orEmpty()
                     val art = t["artworkUri"] as? String
-
                     items.add(buildMediaItem(uri, title, artist, album, art))
                 }
                 return Futures.immediateFuture(
@@ -134,7 +181,29 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build())
+
+        // Custom layout order: [Shuffle (Leftmost), Prev, Play/Pause, Next, Favorite (Rightmost)]
+        val notificationProvider = object : DefaultMediaNotificationProvider(this) {
+            override fun getMediaButtons(
+                session: MediaSession,
+                playerCommands: Player.Commands,
+                customLayout: ImmutableList<CommandButton>,
+                showPauseButton: Boolean
+            ): ImmutableList<CommandButton> {
+                val standard = super.getMediaButtons(
+                    session,
+                    playerCommands,
+                    ImmutableList.of(),
+                    showPauseButton
+                )
+                val ordered = ImmutableList.builder<CommandButton>()
+                ordered.add(buildShuffleButton(session.player.shuffleModeEnabled))
+                ordered.addAll(standard)
+                ordered.add(buildFavoriteButton(currentTrackFavorite))
+                return ordered.build()
+            }
+        }
+        setMediaNotificationProvider(notificationProvider)
 
         val player = getOrCreatePlayer(applicationContext)
         getOrCreateRouter(applicationContext).startListening()
@@ -153,23 +222,21 @@ class LokdinPlaybackService : MediaLibraryService() {
         if (sessionActivity != null) {
             builder.setSessionActivity(sessionActivity)
         }
-
-        val session = builder.build()
-        mediaLibrarySession = session
-        addSession(session)
+        mediaLibrarySession = builder.build()
+        mediaLibrarySession?.setCustomLayout(buildCustomButtons(player))
         activeService = this
-        player.addListener(playerListener)
 
         if (player.playWhenReady || player.isPlaying) {
-            onUpdateNotification(session, true)
+            mediaLibrarySession?.let { onUpdateNotification(it, true) }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
         mediaLibrarySession?.let { session ->
-            val playing = session.player.playWhenReady || session.player.isPlaying
-            onUpdateNotification(session, playing)
+            if (session.player.playWhenReady || session.player.isPlaying) {
+                onUpdateNotification(session, true)
+            }
         }
         return result
     }
@@ -187,24 +254,27 @@ class LokdinPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         activeService = null
-        sharedPlayer?.removeListener(playerListener)
         deviceRouter?.stopListening()
-        mediaLibrarySession?.let { session ->
-            removeSession(session)
-            session.release()
-        }
+        mediaLibrarySession?.release()
         mediaLibrarySession = null
         super.onDestroy()
     }
 
-    fun triggerNotificationUpdate() {
+    fun refreshNotificationButtons() {
         mediaLibrarySession?.let { session ->
-            val playing = session.player.playWhenReady || session.player.isPlaying
-            onUpdateNotification(session, playing)
+            session.setCustomLayout(buildCustomButtons(session.player))
+            onUpdateNotification(session, session.player.playWhenReady || session.player.isPlaying)
         }
     }
 
+    fun triggerNotificationUpdate() {
+        refreshNotificationButtons()
+    }
+
     companion object {
+        const val CMD_TOGGLE_SHUFFLE = "com.lokdin.audio.TOGGLE_SHUFFLE"
+        const val CMD_TOGGLE_FAVORITE = "com.lokdin.audio.TOGGLE_FAVORITE"
+
         val oboeProcessor = LokdinOboeAudioProcessor()
         val crossfadeProcessor = LokdinOboeAudioProcessor(isCrossfadeDeck = true)
         private var sharedPlayer: ExoPlayer? = null
@@ -212,13 +282,33 @@ class LokdinPlaybackService : MediaLibraryService() {
         private var deviceRouter: LokdinDeviceRouter? = null
         @Volatile private var activeService: LokdinPlaybackService? = null
         @Volatile var crossfadeDurationMs: Int = 0
-        @Volatile var crossfadeCurveType: Int = 1 // 0=Linear, 1=EqualPower, 2=Exponential
+        @Volatile var crossfadeCurveType: Int = 1
+        @Volatile var currentTrackFavorite: Boolean = false
+        @Volatile var pendingFavoriteToggleUri: String? = null
         private var stopCrossfadeRunnable: Runnable? = null
         private val mainHandler = Handler(Looper.getMainLooper())
 
         fun setCrossfade(durationMs: Int, curveType: Int) {
             crossfadeDurationMs = durationMs.coerceIn(0, 12000)
             crossfadeCurveType = curveType.coerceIn(0, 2)
+        }
+
+        fun setShuffleEnabled(context: Context, enabled: Boolean) = runOnMain {
+            getOrCreatePlayer(context).shuffleModeEnabled = enabled
+            activeService?.refreshNotificationButtons()
+        }
+
+        fun setFavoriteState(isFavorite: Boolean) = runOnMain {
+            if (currentTrackFavorite != isFavorite) {
+                currentTrackFavorite = isFavorite
+                activeService?.refreshNotificationButtons()
+            }
+        }
+
+        fun consumePendingFavoriteToggle(): String? {
+            val uri = pendingFavoriteToggleUri
+            pendingFavoriteToggleUri = null
+            return uri
         }
 
         private fun getOrCreateCrossfadePlayer(context: Context): ExoPlayer {
@@ -247,7 +337,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             val meta = MediaMetadata.Builder()
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
-                .setTitle(title.ifBlank { "Lokdin" })
+            if (title.isNotBlank()) meta.setTitle(title)
             if (artist.isNotBlank()) meta.setArtist(artist)
             if (album.isNotBlank()) meta.setAlbumTitle(album)
             if (!artworkUri.isNullOrBlank()) {
@@ -260,14 +350,9 @@ class LokdinPlaybackService : MediaLibraryService() {
                 .build()
         }
 
-        private fun ensureServiceStarted(context: Context, asForeground: Boolean = false) {
+        private fun ensureServiceStarted(context: Context) {
             runCatching {
-                val intent = Intent(context, LokdinPlaybackService::class.java)
-                if (asForeground) {
-                    ContextCompat.startForegroundService(context, intent)
-                } else {
-                    context.startService(intent)
-                }
+                context.startService(Intent(context, LokdinPlaybackService::class.java))
             }
         }
 
@@ -318,7 +403,7 @@ class LokdinPlaybackService : MediaLibraryService() {
             album: String = "",
             artworkUri: String? = null
         ) = runOnMain {
-            ensureServiceStarted(context, asForeground = false)
+            ensureServiceStarted(context)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             player.setMediaItem(buildMediaItem(uri, title, artist, album, artworkUri))
@@ -327,7 +412,7 @@ class LokdinPlaybackService : MediaLibraryService() {
         }
 
         fun setQueue(context: Context, uris: List<String>, startIndex: Int) = runOnMain {
-            ensureServiceStarted(context, asForeground = false)
+            ensureServiceStarted(context)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             val items = uris.map { buildMediaItem(it) }
@@ -339,10 +424,10 @@ class LokdinPlaybackService : MediaLibraryService() {
 
         fun setQueueWithMetadata(
             context: Context,
-            tracks: List<Map<String, Any?>>,
+            tracks: List>,
             startIndex: Int
         ) = runOnMain {
-            ensureServiceStarted(context, asForeground = false)
+            ensureServiceStarted(context)
             val player = getOrCreatePlayer(context)
             LokdinNativeBridge.nativeClearBuffer()
             val items = tracks.mapNotNull { t ->
@@ -363,7 +448,7 @@ class LokdinPlaybackService : MediaLibraryService() {
         }
 
         fun play(context: Context) = runOnMain {
-            ensureServiceStarted(context, asForeground = true)
+            ensureServiceStarted(context)
             LokdinNativeBridge.nativeSetMutedFade(false)
             getOrCreatePlayer(context).play()
             activeService?.triggerNotificationUpdate()

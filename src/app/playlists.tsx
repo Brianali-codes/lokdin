@@ -1,19 +1,34 @@
 // src/app/playlists.tsx
+import { useRouter } from 'expo-router';
+import {
+  ChevronLeft,
+  ListMusic,
+  Play,
+  Plus,
+  Shuffle,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import {
-    FlatList,
-    Pressable,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  Dimensions,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
 import { formatDurationMs } from '../audio/libraryUtils';
-import { MiniPlayerBar } from '../components/MiniPlayerBar';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
+import { hapticMedium, hapticTap } from '../utils/haptics';
 
-export default function PlaylistsTab() {
+const DETAIL_ART_SIZE = Math.min(240, Dimensions.get('window').width - 120);
+
+export default function BitChordPlaylistsScreen() {
+  const router = useRouter();
   const {
     theme,
     allTracks,
@@ -41,128 +56,343 @@ export default function PlaylistsTab() {
       .filter((t): t is NonNullable<typeof t> => Boolean(t));
   }, [activePl, trackMap]);
 
-  return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
-      <View style={styles.headerRow}>
-        <Pressable onPress={() => activePl && setSelectedId(null)}>
-          <Text style={[styles.title, { color: theme.text }]}>
-            {activePl ? `← ${activePl.name}` : 'Playlists'}
-          </Text>
-        </Pressable>
-        <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>
-          {activePl ? `${activeTracks.length} songs` : `${playlists.length} lists`}
-        </Text>
-      </View>
+  const activePillBg = theme.isLight ? theme.text : '#FFFFFF';
+  const activePillText = theme.isLight ? theme.bg : '#000000';
+  const hairlineCol = theme.isLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)';
 
-      {!activePl ? (
-        <>
-          <View style={styles.createRow}>
-            <TextInput
-              value={newName}
-              onChangeText={setNewName}
-              placeholder="New playlist name..."
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.input,
-                { backgroundColor: theme.surface, borderColor: theme.border, color: theme.text },
-              ]}
-            />
+  if (activePl) {
+    const cover = activeTracks[0];
+    return (
+      <View style={[styles.root, { backgroundColor: theme.bg }]}>
+        <View style={styles.detailTopRow}>
+          <Pressable
+            onPress={() => {
+              hapticTap();
+              setSelectedId(null);
+            }}
+            style={[
+              styles.circleBtn,
+              { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+            ]}
+          >
+            <ChevronLeft size={22} color={theme.text} />
+          </Pressable>
+          {activePl.id !== 'pl_favorites' && (
             <Pressable
               onPress={() => {
-                if (!newName.trim()) return;
-                createPlaylist(newName.trim());
-                setNewName('');
+                hapticMedium();
+                deletePlaylist(activePl.id);
+                setSelectedId(null);
               }}
-              style={[styles.addBtn, { backgroundColor: theme.accent }]}
+              style={[
+                styles.circleBtn,
+                { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+              ]}
             >
-              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>+ New</Text>
+              <Trash2 size={18} color={theme.danger} />
             </Pressable>
-          </View>
+          )}
+        </View>
 
-          <FlatList
-            data={playlists}
-            keyExtractor={(p) => p.id}
-            contentContainerStyle={{ gap: 10, paddingBottom: 14 }}
-            renderItem={({ item }) => (
-              <Pressable
-                onPress={() => setSelectedId(item.id)}
-                style={[styles.card, { backgroundColor: theme.surfaceAlt }]}
-              >
-                <View style={[styles.iconBox, { backgroundColor: theme.accent }]}>
-                  <Text style={{ color: '#FFF', fontSize: 17 }}>
-                    {item.id === 'pl_favorites' ? '♥' : '♫'}
-                  </Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.cardTitle, { color: theme.text }]}>{item.name}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                    {item.trackIds.length} songs
-                  </Text>
-                </View>
-                {item.id !== 'pl_favorites' && (
-                  <Pressable onPress={() => deletePlaylist(item.id)} style={{ padding: 8 }}>
-                    <Text style={{ color: theme.danger, fontWeight: '800' }}>✕</Text>
-                  </Pressable>
-                )}
-              </Pressable>
-            )}
-          />
-        </>
-      ) : (
         <FlatList
           data={activeTracks}
           keyExtractor={(item, idx) => `${item.id}-${idx}`}
-          contentContainerStyle={{ gap: 8, paddingBottom: 14 }}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingBottom: 165 }}
+          ListHeaderComponent={
+            <View style={styles.detailHeader}>
+              {cover ? (
+                <TrackArtwork
+                  uri={cover.uri}
+                  artworkUri={cover.artworkUri}
+                  size={DETAIL_ART_SIZE}
+                  borderRadius={20}
+                  theme={theme}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.placeholderArt,
+                    {
+                      width: DETAIL_ART_SIZE,
+                      height: DETAIL_ART_SIZE,
+                      backgroundColor: theme.surfaceAlt,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  {activePl.id === 'pl_favorites' ? (
+                    <Star size={54} color={theme.textMuted} />
+                  ) : (
+                    <ListMusic size={54} color={theme.textMuted} />
+                  )}
+                </View>
+              )}
+              <Text
+                style={[styles.detailTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
+              >
+                {activePl.name}
+              </Text>
+              <Text style={[styles.detailSub, { color: theme.textMuted }]}>
+                {activeTracks.length} songs
+              </Text>
+
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => {
+                    if (activeTracks.length === 0) return;
+                    hapticMedium();
+                    const shuffled = [...activeTracks].sort(() => Math.random() - 0.5);
+                    playTrackFromList(shuffled[0], shuffled, 0);
+                    router.push('/player');
+                  }}
+                  style={[
+                    styles.circleBtn,
+                    { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                  ]}
+                >
+                  <Shuffle size={19} color={theme.text} />
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    if (activeTracks.length === 0) return;
+                    hapticMedium();
+                    playTrackFromList(activeTracks[0], activeTracks, 0);
+                    router.push('/player');
+                  }}
+                  style={[styles.whitePlayPill, { backgroundColor: activePillBg }]}
+                >
+                  <Play size={17} color={activePillText} fill={activePillText} />
+                  <Text style={[styles.whitePlayText, { color: activePillText }]}>Play</Text>
+                </Pressable>
+              </View>
+            </View>
+          }
           ListEmptyComponent={
-            <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40 }}>
+            <Text style={[styles.emptyText, { color: theme.textMuted }]}>
               No songs in this playlist yet.
             </Text>
           }
           renderItem={({ item, index }) => (
             <Pressable
-              onPress={() => playTrackFromList(item, activeTracks, index)}
-              style={[
-                styles.card,
-                {
-                  backgroundColor: currentTrack?.id === item.id ? theme.surface : theme.surfaceAlt,
-                  borderColor: currentTrack?.id === item.id ? theme.accent : 'transparent',
-                  borderWidth: 1,
-                },
-              ]}
+              onPress={() => {
+                hapticTap();
+                playTrackFromList(item, activeTracks, index);
+                router.push('/player');
+              }}
+              style={[styles.hairlineRow, { borderBottomColor: hairlineCol }]}
             >
-              <TrackArtwork uri={item.uri} artworkUri={item.artworkUri} size={44} borderRadius={12} theme={theme} />
+              <TrackArtwork
+                uri={item.uri}
+                artworkUri={item.artworkUri}
+                size={48}
+                borderRadius={8}
+                theme={theme}
+              />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                <Text
+                  style={[
+                    styles.rowTitle,
+                    { color: currentTrack?.id === item.id ? theme.accent : theme.text },
+                  ]}
+                  numberOfLines={1}
+                >
                   {item.title}
                 </Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }} numberOfLines={1}>
-                  {item.artist} • {formatDurationMs(item.durationMs)}
+                <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                  {item.artist} · {formatDurationMs(item.durationMs)}
                 </Text>
               </View>
               <Pressable
                 onPress={() => removeTrackFromPlaylist(activePl.id, item.id)}
                 style={{ padding: 8 }}
               >
-                <Text style={{ color: theme.danger, fontWeight: '800' }}>✕</Text>
+                <X size={17} color={theme.textMuted} />
               </Pressable>
             </Pressable>
           )}
         />
-      )}
+      </View>
+    );
+  }
 
-      <MiniPlayerBar />
+  return (
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      <Text style={[styles.pageTitle, { color: theme.text, fontFamily: theme.fontFamily }]}>
+        Playlists
+      </Text>
+
+      <View style={styles.createRow}>
+        <TextInput
+          value={newName}
+          onChangeText={setNewName}
+          placeholder="New playlist name..."
+          placeholderTextColor={theme.textMuted}
+          style={[
+            styles.input,
+            {
+              backgroundColor: theme.surfaceAlt,
+              borderColor: theme.border,
+              color: theme.text,
+            },
+          ]}
+        />
+        <Pressable
+          onPress={() => {
+            if (!newName.trim()) return;
+            hapticMedium();
+            createPlaylist(newName.trim());
+            setNewName('');
+          }}
+          style={[styles.createBtn, { backgroundColor: activePillBg }]}
+        >
+          <Plus size={16} color={activePillText} strokeWidth={2.6} />
+          <Text style={[styles.createBtnText, { color: activePillText }]}>Create</Text>
+        </Pressable>
+      </View>
+
+      <FlatList
+        data={playlists}
+        numColumns={2}
+        keyExtractor={(p) => p.id}
+        columnWrapperStyle={{ gap: 14, paddingHorizontal: 16 }}
+        contentContainerStyle={{ gap: 18, paddingBottom: 165 }}
+        showsVerticalScrollIndicator={false}
+        renderItem={({ item }) => {
+          const firstTrack = item.trackIds
+            .map((id) => trackMap.get(id))
+            .find((t): t is NonNullable<typeof t> => Boolean(t));
+          return (
+            <Pressable
+              onPress={() => {
+                hapticTap();
+                setSelectedId(item.id);
+              }}
+              style={styles.gridCard}
+            >
+              {firstTrack ? (
+                <TrackArtwork
+                  uri={firstTrack.uri}
+                  artworkUri={firstTrack.artworkUri}
+                  size={164}
+                  borderRadius={16}
+                  theme={theme}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.gridPlaceholder,
+                    { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                  ]}
+                >
+                  {item.id === 'pl_favorites' ? (
+                    <Star size={36} color={theme.textMuted} />
+                  ) : (
+                    <ListMusic size={36} color={theme.textMuted} />
+                  )}
+                </View>
+              )}
+              <Text style={[styles.gridTitle, { color: theme.text }]} numberOfLines={1}>
+                {item.name}
+              </Text>
+              <Text style={[styles.gridSub, { color: theme.textMuted }]} numberOfLines={1}>
+                {item.trackIds.length} tracks
+              </Text>
+            </Pressable>
+          );
+        }}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 18, paddingTop: 12 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
-  title: { fontSize: 22, fontWeight: '900' },
-  createRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  input: { flex: 1, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 9, fontSize: 13 },
-  addBtn: { borderRadius: 16, paddingHorizontal: 16, justifyContent: 'center' },
-  card: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 20, padding: 11 },
-  iconBox: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { fontSize: 14, fontWeight: '800' },
+  root: { flex: 1, paddingTop: 10 },
+  pageTitle: {
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    paddingHorizontal: 16,
+    marginBottom: 14,
+  },
+  createRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 16,
+    marginBottom: 18,
+  },
+  input: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    height: 44,
+    fontSize: 14,
+  },
+  createBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    height: 44,
+  },
+  createBtnText: { fontWeight: '700', fontSize: 13.5 },
+  gridCard: { flex: 1, gap: 6 },
+  gridPlaceholder: {
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridTitle: { fontSize: 14.5, fontWeight: '700', marginTop: 2 },
+  gridSub: { fontSize: 12, marginTop: -2 },
+  detailTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 8,
+  },
+  circleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailHeader: { alignItems: 'center', paddingVertical: 14, gap: 6 },
+  placeholderArt: {
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailTitle: { fontSize: 22, fontWeight: '800', marginTop: 10 },
+  detailSub: { fontSize: 14 },
+  actionRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 14 },
+  whitePlayPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    paddingHorizontal: 46,
+    borderRadius: 23,
+  },
+  whitePlayText: { fontSize: 15, fontWeight: '700' },
+  hairlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowTitle: { fontSize: 15, fontWeight: '600' },
+  rowSub: { fontSize: 13, marginTop: 2 },
+  emptyText: { textAlign: 'center', marginTop: 32 },
 });

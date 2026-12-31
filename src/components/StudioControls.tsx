@@ -14,9 +14,6 @@ function clamp(val: number, min: number, max: number) {
   return Math.max(min, Math.min(max, val));
 }
 
-/* -------------------------------------------------------------------------- */
-/* 1. INTERACTIVE SEEKBAR (Classic & Waveform styles)                         */
-/* -------------------------------------------------------------------------- */
 interface StudioSeekbarProps {
   positionMs: number;
   durationMs: number;
@@ -132,9 +129,6 @@ export const StudioSeekbar = memo(function StudioSeekbar({
   );
 });
 
-/* -------------------------------------------------------------------------- */
-/* 2. TOUCH-DRAGGABLE VERTICAL FADER (Double-tap resets to 0 dB)              */
-/* -------------------------------------------------------------------------- */
 interface StudioFaderProps {
   label: string;
   valueDb: number;
@@ -223,9 +217,6 @@ export const StudioFader = memo(function StudioFader({
   );
 });
 
-/* -------------------------------------------------------------------------- */
-/* 3. TOUCH-DRAGGABLE ROTARY KNOB (Drag up/down, double-tap resets)           */
-/* -------------------------------------------------------------------------- */
 interface StudioKnobProps {
   label: string;
   value: number; // 0 to 100
@@ -310,9 +301,6 @@ export const StudioKnob = memo(function StudioKnob({
   );
 });
 
-/* -------------------------------------------------------------------------- */
-/* 4. LIVE REACTIVE SPECTRUM VISUALIZER (Reads C++ PCM tap)                   */
-/* -------------------------------------------------------------------------- */
 interface ReactiveVisualizerProps {
   isPlaying: boolean;
   theme: LokdinTheme;

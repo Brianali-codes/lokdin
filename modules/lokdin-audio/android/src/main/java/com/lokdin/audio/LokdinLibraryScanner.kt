@@ -208,13 +208,37 @@ object LokdinLibraryScanner {
         val audioFile = File(trackPath)
         val parent = audioFile.parentFile ?: return null
         val base = audioFile.nameWithoutExtension
-        val candidates = listOf(File(parent, "$base.lrc"), File(parent, "$base.txt"))
-        val found = candidates.firstOrNull { it.exists() && it.canRead() } ?: return null
-        return try {
-            found.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
+        val normalizedBase = base.lowercase()
+
+        // 1. Direct match next to the audio file
+        val directCandidates = listOf(
+            File(parent, "$base.lrc"),
+            File(parent, "$base.LRC"),
+            File(parent, "$base.txt"),
+            File(parent, "Lyrics/$base.lrc"),
+            File(parent, "lyrics/$base.lrc")
+        )
+        directCandidates.firstOrNull { it.exists() && it.canRead() }?.let { f ->
+            return runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
         }
+
+        // 2. Case-insensitive scan inside the track's folder
+        val folderMatch = parent.listFiles { f ->
+            f.isFile &&
+                (f.extension.equals("lrc", ignoreCase = true) || f.extension.equals("txt", ignoreCase = true)) &&
+                f.nameWithoutExtension.lowercase() == normalizedBase
+        }?.firstOrNull { it.canRead() }
+        if (folderMatch != null) {
+            return runCatching { folderMatch.readText(Charsets.UTF_8) }.getOrNull()
+        }
+
+        // 3. Fallback global /Lyrics folder on shared storage
+        val sharedLyrics = File(android.os.Environment.getExternalStorageDirectory(), "Lyrics/$base.lrc")
+        if (sharedLyrics.exists() && sharedLyrics.canRead()) {
+            return runCatching { sharedLyrics.readText(Charsets.UTF_8) }.getOrNull()
+        }
+
+        return null
     }
 
     fun getEmbeddedArtworkBase64(context: Context, uriString: String): String? {

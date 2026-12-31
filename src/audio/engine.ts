@@ -108,6 +108,11 @@ export const audioEngine: LokdinAudioEngineContract = {
   async setRepeatMode(mode) {
     await NativeLokdin.setRepeatMode(mode);
   },
+  async setShuffleEnabled(enabled: boolean) { await NativeLokdin?.setShuffleEnabled?.(enabled); },
+  async setFavoriteState(isFavorite: boolean) { await NativeLokdin?.setFavoriteState?.(isFavorite); },
+  async consumeFavoriteToggle() { return (await NativeLokdin?.consumeFavoriteToggle?.()) ?? null; },
+  async hasAllFilesAccess() { return Boolean(await NativeLokdin?.hasAllFilesAccess?.()); },
+  async requestAllFilesAccess() { return Boolean(await NativeLokdin?.requestAllFilesAccess?.()); },
 
   async setFadeRamp(targetGain, durationMs, curve = 'equal_power') {
     await NativeLokdin.setFadeRamp?.(targetGain, durationMs, FADE_CURVE_CODE[curve]);

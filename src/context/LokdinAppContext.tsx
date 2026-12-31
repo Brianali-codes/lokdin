@@ -41,7 +41,8 @@ import {
   type TrackTrimOverride,
 } from '../audio/persistence';
 import type { DspThemeTokens } from '../screens/DspRackScreen';
-import { THEMES, type LokdinTheme, type ThemeId } from '../theme/themes';
+import { THEMES, getLokdinTheme, type LokdinTheme, type ThemeId } from '../theme/themes';
+import { useAppearance } from '../theme/appearanceStore';
 
 export type Playlist = PersistedPlaylist;
 export type TrackBookmark = PersistedBookmark;
@@ -143,6 +144,7 @@ const LokdinAppContext = createContext<LokdinAppContextValue | null>(null);
 
 export function LokdinAppProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
+  const { colorMode } = useAppearance();
   const [themeId, setThemeId] = useState<ThemeId>('vinyl');
   const [allTracks, setAllTracks] = useState<ScannedTrack[]>([]);
   const [currentTrack, setCurrentTrack] = useState<ScannedTrack | null>(null);
@@ -353,7 +355,7 @@ export function LokdinAppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [currentTrack?.path, replayGainMode]);
 
-  const theme = THEMES[themeId];
+  const theme = getLokdinTheme(themeId, colorMode);
 
   const dspThemeTokens = useMemo<DspThemeTokens>(
     () => ({

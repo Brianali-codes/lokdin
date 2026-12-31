@@ -1,10 +1,23 @@
 // src/app/index.tsx
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronRight,
+  Download,
+  Info,
+  ListPlus,
+  ListStart,
+  MoreVertical,
+  Play,
+  Settings,
+  Shuffle,
+  SlidersHorizontal,
+  Star,
+} from 'lucide-react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
-  type GestureResponderEvent,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,36 +25,42 @@ import {
   View,
 } from 'react-native';
 import { audioEngine } from '../audio/engine';
-import type {
-  AudioInfoSnapshot,
-  BluetoothCodecInfo,
-  PlaybackSnapshot,
-  ScannedTrack,
-} from '../audio/engineContract';
-import { type LrcLine, parseLrc } from '../audio/libraryUtils';
+import type { ScannedTrack } from '../audio/engineContract';
+import { splitMultiValueTag } from '../audio/libraryUtils';
 import { MOCK_TRACKS } from '../audio/mockLibrary';
-import { TrackActionSheet } from '../components/TrackActionSheet';
+import { BitChordContextMenu } from '../components/BitChordContextMenu';
+import { LokdinLogoPlaceholder } from '../components/LokdinLogoPlaceholder';
+import { ONBOARDING_FLAG_FILE, OnboardingModal } from '../components/OnboardingModal';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
-import { THEMES, type ThemeId } from '../theme/themes';
+import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
+import {
+  checkForAppUpdate,
+  openUpdateDownload,
+  type UpdateCheckResult,
+} from '../utils/updateChecker';
 
 const SCREEN_W = Dimensions.get('window').width;
-const ART_SIZE = Math.min(SCREEN_W - 56, 336);
-const QUEUE_CARD_W = Math.min(SCREEN_W - 36, 420);
-const GLOW_RED = '#F22E46';
+const HERO_CARD_W = Math.min(238, Math.round(SCREEN_W * 0.5));
+const MIX_COL_W = Math.min(340, SCREEN_W - 44);
 
-function formatTime(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
+type HomePill = 'all' | 'recent' | 'favorites' | 'most_played' | 'unplayed';
 
-function formatTimePadded(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+const HOME_PILLS: { id: HomePill; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'recent', label: 'Recent' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'most_played', label: 'Most Played' },
+  { id: 'unplayed', label: 'Unplayed' },
+];
+
+const chameleonArtCache = new Map<string, string | null>();
+
+function getGreeting(): string {
+  const hr = new Date().getHours();
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
@@ -61,1171 +80,933 @@ function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
   };
 }
 
-/** Memoized Glowing Tactile Scrubber (Image 2 Phones 2, 3, 4) */
-const GlowScrubber = memo(function GlowScrubber({
-  positionMs,
-  durationMs,
-  isPlaying,
-  accent,
-  showTimes = true,
-  dark = false,
-  onSeek,
-}: {
-  positionMs: number;
-  durationMs: number;
-  isPlaying: boolean;
-  accent: string;
-  showTimes?: boolean;
-  dark?: boolean;
-  onSeek: (ms: number) => void;
-}) {
-  const [w, setW] = useState(1);
-  const pct = durationMs > 0 ? Math.max(0, Math.min(1, positionMs / durationMs)) : 0;
-  const fillColor = isPlaying ? accent : dark ? '#5A5A64' : '#7B8291';
-
-  const onTouch = useCallback(
-    (e: GestureResponderEvent) => {
-      if (durationMs <= 0 || w <= 0) return;
-      const ratio = Math.max(0, Math.min(1, e.nativeEvent.locationX / w));
-      onSeek(Math.round(ratio * durationMs));
-    },
-    [durationMs, w, onSeek]
-  );
-
-  return (
-    <View style={{ gap: 6 }}>
-      <Pressable
-        onLayout={(e) => setW(Math.max(1, e.nativeEvent.layout.width))}
-        onPress={onTouch}
-        style={styles.scrubHit}
-      >
-        <View
-          style={[
-            styles.scrubTrack,
-            { backgroundColor: dark ? '#242429' : '#DFE3EC' },
-          ]}
-        >
-          <View
-            style={[
-              styles.scrubFill,
-              {
-                width: `${pct * 100}%`,
-                backgroundColor: fillColor,
-              },
-              isPlaying && {
-                shadowColor: accent,
-                shadowOpacity: 0.7,
-                shadowRadius: 8,
-                elevation: 4,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.scrubThumb,
-              {
-                left: `${Math.max(0, Math.min(95, pct * 100 - 2.2))}%`,
-                borderColor: fillColor,
-                backgroundColor: '#FFFFFF',
-              },
-              isPlaying && {
-                shadowColor: accent,
-                shadowOpacity: 0.85,
-                shadowRadius: 8,
-                elevation: 6,
-              },
-            ]}
-          />
-        </View>
-      </Pressable>
-      {showTimes && (
-        <View style={styles.timeRow}>
-          <Text style={[styles.timeText, { color: dark ? '#8E8E95' : '#8A909E' }]}>
-            {formatTime(positionMs)}
-          </Text>
-          <Text style={[styles.timeText, { color: dark ? '#8E8E95' : '#8A909E' }]}>
-            {formatTime(durationMs)}
-          </Text>
-        </View>
-      )}
-    </View>
-  );
-});
-
-/** Memoized Up Next Row (Image 1 Phone 3 dark pill cards) */
-const ExpandedQueueRow = memo(function ExpandedQueueRow({
-  track,
-  rating,
-  isCurrent,
-  accent,
-  theme,
-  onPress,
-  onMore,
-}: {
-  track: ScannedTrack;
-  rating: number;
-  isCurrent: boolean;
-  accent: string;
-  theme: ReturnType<typeof useLokdinApp>['theme'];
-  onPress: () => void;
-  onMore: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[
-        styles.queuePill,
-        isCurrent && { borderColor: accent, backgroundColor: '#1B1516' },
-      ]}
-    >
-      <TrackArtwork
-        uri={track.uri}
-        artworkUri={track.artworkUri}
-        size={42}
-        borderRadius={21}
-        theme={theme}
-        fallbackLabel="♪"
-      />
-      <View style={{ flex: 1 }}>
-        <Text style={styles.queueTitle} numberOfLines={1}>
-          {track.title}
-        </Text>
-        <Text style={styles.queueSub} numberOfLines={1}>
-          {rating > 0 ? `★ ${rating}.0  •  ` : ''}
-          {track.artist}
-        </Text>
-      </View>
-      <Pressable onPress={onMore} style={styles.queueActionCircle}>
-        <Text style={{ color: isCurrent ? accent : '#9A9AA0', fontSize: 13, fontWeight: '900' }}>
-          {isCurrent ? '❚❚' : '▶'}
-        </Text>
-      </Pressable>
-    </Pressable>
-  );
-});
-
-export default function NowPlayingScreen() {
+export default function LokdinHomeScreen() {
   const router = useRouter();
   const {
-    themeId,
-    setThemeId,
     theme,
     allTracks,
     currentTrack,
-    setCurrentTrack,
-    queue,
     playTrackFromList,
+    playNext,
+    addToQueue,
     playlists,
-    trackMeta,
     toggleFavorite,
-    addBookmark,
-    trackTrims,
-    activeLockInRule,
-    recordSkipEvent,
+    trackMeta,
   } = useLokdinApp();
 
-  // 3 distinct views: 'player' (Image 2), 'lyrics' (Image 2 Phone 4), 'queue' (Image 1 Phone 3)
-  const [viewMode, setViewMode] = useState<'player' | 'lyrics' | 'queue'>('player');
-  const [showSkinsModal, setShowSkinsModal] = useState(false);
-  const [showAudioInfoModal, setShowAudioInfoModal] = useState(false);
+  const [activePill, setActivePill] = useState<HomePill>('all');
+  const [chameleonUri, setChameleonUri] = useState<string | null>(
+    currentTrack?.artworkUri ?? null
+  );
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [menuTrack, setMenuTrack] = useState<ScannedTrack | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [inlineLyrics, setInlineLyrics] = useState<LrcLine[]>([]);
-  const [repeatMode, setRepeatMode] = useState<0 | 1 | 2>(0);
-  const [shuffleOn, setShuffleOn] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
-  const [playback, setPlayback] = useState<PlaybackSnapshot>({
-    isPlaying: false,
-    positionMs: 0,
-    durationMs: 0,
-    currentIndex: 0,
-  });
-  const [audioInfo, setAudioInfo] = useState<AudioInfoSnapshot | null>(null);
-  const [btCodec, setBtCodec] = useState<BluetoothCodecInfo | null>(null);
-  const autoXfTriggeredForRef = useRef<string | null>(null);
-
-  const isDarkTheme = theme.id === 'obsidian' || theme.id === 'zen';
-  const stageBg = isDarkTheme ? '#0E1014' : '#F2F4F8';
-  const cardSurface = isDarkTheme ? '#181B22' : '#FFFFFF';
-  const cardBorder = isDarkTheme ? '#262B36' : '#E6E9F0';
-  const primaryText = isDarkTheme ? '#F5F7FA' : '#14171F';
-  const mutedText = isDarkTheme ? '#8E95A5' : '#7E8594';
-  const glowAccent = isDarkTheme ? theme.accent : GLOW_RED;
-
-  const flashToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((c) => (c === msg ? null : c)), 1800);
-  }, []);
-
-  const syncState = useCallback(async () => {
-    const [pb, info] = await Promise.all([
-      audioEngine.getPlaybackSnapshot(),
-      audioEngine.getAudioInfo(),
-    ]);
-    setPlayback(pb);
-    setAudioInfo(info);
-
-    if (queue.length > 0 && pb.currentIndex >= 0 && pb.currentIndex < queue.length) {
-      const active = queue[pb.currentIndex];
-      if (active && active.id !== currentTrack?.id) {
-        autoXfTriggeredForRef.current = null;
-        setCurrentTrack(active);
-      }
-    }
-
-    if (currentTrack && pb.isPlaying) {
-      const outro = trackTrims[currentTrack.id]?.outroStopMs;
-      if (outro && outro > 0 && pb.positionMs >= outro) {
-        await audioEngine.skipNext();
-        return;
-      }
-
-      const xfMs = audioEngine.getCrossfadeMs();
-      const dur = pb.durationMs || currentTrack.durationMs || 0;
-      const hasNext = queue.length > 0 && pb.currentIndex < queue.length - 1;
-      if (
-        xfMs > 100 &&
-        hasNext &&
-        repeatMode !== 1 &&
-        dur > xfMs + 2000 &&
-        dur - pb.positionMs <= xfMs &&
-        autoXfTriggeredForRef.current !== currentTrack.id
-      ) {
-        autoXfTriggeredForRef.current = currentTrack.id;
-        await audioEngine.skipNext();
-      }
-    }
-  }, [queue, currentTrack, setCurrentTrack, trackTrims, repeatMode]);
-
-  useEffect(() => {
-    if (!currentTrack && MOCK_TRACKS[0]) {
-      const initial = mockToScannedTrack(MOCK_TRACKS[0]);
-      setCurrentTrack(initial);
-      audioEngine
-        .loadTrackWithMetadata({
-          uri: initial.uri,
-          title: initial.title,
-          artist: initial.artist,
-          album: initial.album,
-          artworkUri: null,
-        })
-        .then(syncState)
-        .catch(() => {});
-    } else {
-      syncState();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const id = setInterval(syncState, 250);
-    return () => clearInterval(id);
-  }, [syncState]);
-
-  useEffect(() => {
-    if (!showAudioInfoModal) return;
-    audioEngine.getBluetoothCodecInfo().then(setBtCodec).catch(() => {});
-  }, [showAudioInfoModal]);
+  const displayTracks = useMemo(
+    () => (allTracks.length > 0 ? allTracks : MOCK_TRACKS.map(mockToScannedTrack)),
+    [allTracks]
+  );
 
   useEffect(() => {
     let active = true;
-    (async () => {
-      if (!currentTrack?.path) {
-        setInlineLyrics([]);
-        return;
-      }
-      const raw = await audioEngine.getSidecarLyrics(currentTrack.path);
-      if (active) setInlineLyrics(raw ? parseLrc(raw) : []);
-    })();
+    audioEngine
+      .readAppFile(ONBOARDING_FLAG_FILE)
+      .then((val) => {
+        if (active && val !== '1') setShowOnboarding(true);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [currentTrack?.path]);
+  }, []);
 
-  const activeLyricIdx = useMemo(() => {
-    let idx = -1;
-    for (let i = 0; i < inlineLyrics.length; i++) {
-      if (inlineLyrics[i].timeMs >= 0 && inlineLyrics[i].timeMs <= playback.positionMs) {
-        idx = i;
-      }
+  useEffect(() => {
+    if (currentTrack?.artworkUri) {
+      setChameleonUri(currentTrack.artworkUri);
+      return;
     }
-    return idx;
-  }, [inlineLyrics, playback.positionMs]);
-
-  const isFav = useMemo(() => {
-    if (!currentTrack) return false;
-    return playlists.find((p) => p.id === 'pl_favorites')?.trackIds.includes(currentTrack.id) ?? false;
-  }, [playlists, currentTrack]);
-
-  const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
-
-  const trackIndexLabel = useMemo(() => {
-    const total = Math.max(1, queue.length || allTracks.length || 1);
-    const idx = Math.min(total, Math.max(1, playback.currentIndex + 1));
-    return { idx, total, text: `Track ${idx} of ${total}`, short: `${idx}/${total}` };
-  }, [queue.length, allTracks.length, playback.currentIndex]);
-
-  const upNextList = useMemo(() => {
-    const src = queue.length > 0 ? queue : allTracks;
-    if (src.length === 0) return [];
-    const curIdx = currentTrack ? src.findIndex((t) => t.id === currentTrack.id) : -1;
-    const start = curIdx >= 0 ? curIdx + 1 : 0;
-    const slice = src.slice(start, start + 12);
-    return slice.length > 0 ? slice : src.slice(0, 12);
-  }, [queue, allTracks, currentTrack]);
-
-  const handleTogglePlay = useCallback(async () => {
-    if (playback.isPlaying) await audioEngine.pause();
-    else await audioEngine.play();
-    await syncState();
-  }, [playback.isPlaying, syncState]);
-
-  const handleSkipNext = useCallback(async () => {
-    if (currentTrack && activeDurationMs > 0) {
-      recordSkipEvent(currentTrack, playback.positionMs, activeDurationMs);
+    const uri = currentTrack?.uri;
+    if (!uri) {
+      setChameleonUri(null);
+      return;
     }
-    await audioEngine.skipNext();
-    await syncState();
-  }, [currentTrack, activeDurationMs, playback.positionMs, recordSkipEvent, syncState]);
+    if (chameleonArtCache.has(uri)) {
+      setChameleonUri(chameleonArtCache.get(uri) ?? null);
+      return;
+    }
+    let active = true;
+    audioEngine
+      .getEmbeddedArtworkBase64(uri)
+      .then((b64) => {
+        const dataUri = b64 ? `data:image/jpeg;base64,${b64}` : null;
+        chameleonArtCache.set(uri, dataUri);
+        if (active) setChameleonUri(dataUri);
+      })
+      .catch(() => {
+        if (active) setChameleonUri(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.uri, currentTrack?.artworkUri]);
 
-  const handleSkipPrev = useCallback(async () => {
-    await audioEngine.skipPrevious();
-    await syncState();
-  }, [syncState]);
+  useEffect(() => {
+    checkForAppUpdate().then(setUpdateInfo).catch(() => {});
+  }, []);
 
-  const handleSeek = useCallback(
-    async (ms: number) => {
-      await audioEngine.seekTo(ms);
-      await syncState();
-    },
-    [syncState]
+  const favIds = useMemo(
+    () => new Set(playlists.find((p) => p.id === 'pl_favorites')?.trackIds ?? []),
+    [playlists]
   );
 
-  const handleCycleRepeat = useCallback(async () => {
-    const next = ((repeatMode + 1) % 3) as 0 | 1 | 2;
-    setRepeatMode(next);
-    await audioEngine.setRepeatMode(next);
-    flashToast(next === 0 ? 'Repeat Off' : next === 1 ? 'Repeat One' : 'Repeat All');
-  }, [repeatMode, flashToast]);
+  // Pool tailored by the active Home pill
+  const pillTracks = useMemo(() => {
+    if (activePill === 'recent') {
+      return [...displayTracks].sort((a, b) => (b.dateAdded ?? 0) - (a.dateAdded ?? 0));
+    }
+    if (activePill === 'favorites') {
+      const liked = displayTracks.filter((t) => favIds.has(t.id));
+      return liked.length > 0 ? liked : displayTracks;
+    }
+    if (activePill === 'most_played') {
+      return [...displayTracks].sort(
+        (a, b) => (trackMeta[b.id]?.playCount ?? 0) - (trackMeta[a.id]?.playCount ?? 0)
+      );
+    }
+    if (activePill === 'unplayed') {
+      const unplayed = displayTracks.filter((t) => (trackMeta[t.id]?.playCount ?? 0) === 0);
+      return unplayed.length > 0 ? unplayed : displayTracks;
+    }
+    return displayTracks;
+  }, [activePill, displayTracks, favIds, trackMeta]);
 
-  const metaCodec = useMemo(() => {
-    if (!currentTrack) return 'LOSSLESS';
-    return (currentTrack.mimeType || '').replace(/^audio\//i, '').toUpperCase() || 'AUDIO';
-  }, [currentTrack]);
+  // Compact 2x2 Jump Back In grid
+  const jumpBackTracks = useMemo(() => {
+    return [...pillTracks]
+      .sort((a, b) => (trackMeta[b.id]?.lastPlayedAt ?? 0) - (trackMeta[a.id]?.lastPlayedAt ?? 0))
+      .slice(0, 4);
+  }, [pillTracks, trackMeta]);
 
-  /* ======================================================================== */
-  /* MODE 3: EXPANDED QUEUE VIEW (1-to-1 Image 1 — 3rd Phone Obsidian Stage)  */
-  /* ======================================================================== */
-  if (viewMode === 'queue') {
-    return (
-      <View style={styles.darkQueueRoot}>
-        <ScrollView contentContainerStyle={styles.darkQueueScroll} showsVerticalScrollIndicator={false}>
-          {/* Top Row: Close back to Player + Theme + HI-RES LIVE pill */}
-          <View style={styles.topRow}>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable onPress={() => setViewMode('player')} style={styles.darkCircleBtn}>
-                <Text style={styles.darkCircleGlyph}>✕</Text>
-              </Pressable>
-              <Pressable onPress={() => setShowSkinsModal(true)} style={styles.darkCircleBtn}>
-                <Text style={styles.darkCircleGlyph}>◐</Text>
-              </Pressable>
-            </View>
+  // 1. New Songs (or active pill spotlight)
+  const spotlightTracks = useMemo(() => {
+    if (activePill === 'all') {
+      return [...displayTracks]
+        .sort((a, b) => (b.dateAdded ?? 0) - (a.dateAdded ?? 0))
+        .slice(0, 8);
+    }
+    return pillTracks.slice(0, 8);
+  }, [activePill, displayTracks, pillTracks]);
 
-            <Pressable
-              onPress={() => setShowAudioInfoModal(true)}
-              style={[styles.livePill, { borderColor: theme.accent }]}
-            >
-              <View style={[styles.liveDot, { backgroundColor: theme.accent }]} />
-              <Text style={styles.liveText}>
-                {audioInfo ? `${(audioInfo.outputSampleRateHz / 1000).toFixed(0)}kHz LIVE` : 'HI-RES'}
-              </Text>
-            </Pressable>
-          </View>
+  const spotlightHeading = useMemo(() => {
+    if (activePill === 'recent') return 'Recently Added';
+    if (activePill === 'favorites') return 'Your Favorites';
+    if (activePill === 'most_played') return 'Most Played';
+    if (activePill === 'unplayed') return 'Unplayed Tracks';
+    return 'New Songs';
+  }, [activePill]);
 
-          {/* Rounded Hero Card with Floating Badges (Exact Pic 1 Phone 3) */}
-          <View style={[styles.heroCard, { width: QUEUE_CARD_W, height: QUEUE_CARD_W * 0.78 }]}>
-            <TrackArtwork
-              uri={currentTrack?.uri}
-              artworkUri={currentTrack?.artworkUri}
-              size={QUEUE_CARD_W}
-              borderRadius={28}
-              theme={theme}
-              fallbackLabel="♪"
-            />
-            <View pointerEvents="none" style={styles.heroScrim} />
+  // 2. Favorites
+  const favoriteTracks = useMemo(() => {
+    const liked = displayTracks.filter((t) => favIds.has(t.id));
+    if (liked.length > 0) return liked.slice(0, 12);
+    return [...displayTracks]
+      .sort((a, b) => (trackMeta[b.id]?.playCount ?? 0) - (trackMeta[a.id]?.playCount ?? 0))
+      .slice(0, 10);
+  }, [displayTracks, favIds, trackMeta]);
 
-            <View style={styles.heroTopOverlay}>
-              <View style={styles.heroBadgePill}>
-                <View style={styles.heroBadgeCircle}>
-                  <Text style={{ fontSize: 12 }}>🎧</Text>
-                </View>
-                <Text style={styles.heroBadgeText}>{metaCodec}</Text>
-              </View>
-              <Pressable onPress={() => setViewMode('player')} style={styles.heroExpandCircle}>
-                <Text style={{ color: '#141414', fontSize: 14, fontWeight: '900' }}>⤢</Text>
-              </Pressable>
-            </View>
+  const hasLikedSongs = useMemo(
+    () => displayTracks.some((t) => favIds.has(t.id)),
+    [displayTracks, favIds]
+  );
 
-            <View style={styles.heroBottomOverlay}>
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={styles.heroTitle} numberOfLines={2}>
-                  {currentTrack?.title ?? 'No Song Playing'}
-                </Text>
-                <Text style={styles.heroMeta} numberOfLines={1}>
-                  ⏱ {formatTime(activeDurationMs)}   •   {currentTrack?.artist ?? 'Unknown Artist'}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => currentTrack && toggleFavorite(currentTrack.id)}
-                style={styles.heroFloatBtn}
-              >
-                <Text style={{ color: isFav ? theme.accent : '#FFF', fontSize: 19 }}>
-                  {isFav ? '♥' : '♡'}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+  // 3. Albums
+  const albumGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { album: string; artist: string; cover: ScannedTrack; tracks: ScannedTrack[] }
+    >();
+    for (const t of pillTracks) {
+      const key = t.album || t.title;
+      const ex = map.get(key);
+      if (ex) ex.tracks.push(t);
+      else map.set(key, { album: key, artist: t.artist, cover: t, tracks: [t] });
+    }
+    return Array.from(map.values()).slice(0, 12);
+  }, [pillTracks]);
 
-          {/* Coral Control Bar: 00:23 • Coral Play Pill • 3/12 Vinyl */}
-          <View style={styles.darkControlRow}>
-            <Pressable onPress={handleSkipPrev} style={styles.darkTimePill}>
-              <Text style={styles.darkTimeText}>{formatTimePadded(playback.positionMs)}</Text>
-            </Pressable>
+  // 4. Artists
+  const artistGroups = useMemo(() => {
+    const map = new Map<string, ScannedTrack[]>();
+    for (const t of pillTracks) {
+      for (const artist of splitMultiValueTag(t.artist)) {
+        const list = map.get(artist);
+        if (list) list.push(t);
+        else map.set(artist, [t]);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([name, tracks]) => ({ name, tracks, cover: tracks[0] }))
+      .sort((a, b) => b.tracks.length - a.tracks.length)
+      .slice(0, 12);
+  }, [pillTracks]);
 
-            <Pressable
-              onPress={handleTogglePlay}
-              style={[styles.coralPlayPill, { backgroundColor: theme.accent }]}
-            >
-              <Text style={{ color: '#FFF', fontSize: 17, fontWeight: '900' }}>
-                {playback.isPlaying ? '❚❚' : '▶'}
-              </Text>
-            </Pressable>
+  // 5. Quick Picks (4-row horizontally paged song columns)
+  const quickPickColumns = useMemo(() => {
+    const cols: ScannedTrack[][] = [];
+    const pool = pillTracks.slice(0, 16);
+    for (let i = 0; i < pool.length; i += 4) {
+      cols.push(pool.slice(i, i + 4));
+    }
+    return cols;
+  }, [pillTracks]);
 
-            <Pressable onPress={handleSkipNext} style={styles.darkCircleBtn}>
-              <Text style={{ color: '#FFF', fontSize: 14, fontWeight: '800' }}>⏭</Text>
-            </Pressable>
+  const handlePlay = useCallback(
+    async (track: ScannedTrack, list: ScannedTrack[], idx: number) => {
+      hapticTap();
+      await playTrackFromList(track, list, idx);
+      router.push('/player');
+    },
+    [playTrackFromList, router]
+  );
 
-            <View style={styles.vinylCounterWrap}>
-              <Text style={styles.vinylCounterText}>{trackIndexLabel.short}</Text>
-              <View style={styles.miniVinylDisc}>
-                <View style={[styles.miniVinylCore, { backgroundColor: theme.accent }]} />
-              </View>
-            </View>
-          </View>
+  const handleShuffleAll = useCallback(async () => {
+    if (pillTracks.length === 0) return;
+    hapticMedium();
+    const shuffled = [...pillTracks].sort(() => Math.random() - 0.5);
+    await playTrackFromList(shuffled[0], shuffled, 0);
+    router.push('/player');
+  }, [pillTracks, playTrackFromList, router]);
 
-          {/* Up Next Queue List */}
-          <View style={{ gap: 8 }}>
-            {upNextList.length === 0 ? (
-              <Pressable onPress={() => router.push('/library')} style={styles.queuePill}>
-                <Text style={{ color: '#9A9AA0', fontSize: 13 }}>
-                  Queue is empty — tap to pick songs from Library →
-                </Text>
-              </Pressable>
-            ) : (
-              upNextList.map((item) => {
-                const src = queue.length > 0 ? queue : allTracks;
-                const idx = src.findIndex((t) => t.id === item.id);
-                return (
-                  <ExpandedQueueRow
-                    key={item.id}
-                    track={item}
-                    rating={trackMeta[item.id]?.rating ?? 0}
-                    isCurrent={currentTrack?.id === item.id}
-                    accent={theme.accent}
-                    theme={theme}
-                    onPress={() => playTrackFromList(item, src, Math.max(0, idx))}
-                    onMore={() => setMenuTrack(item)}
-                  />
-                );
-              })
-            )}
-          </View>
-        </ScrollView>
+  const activePillBg = theme.isLight ? theme.text : '#FFFFFF';
+  const activePillText = theme.isLight ? theme.bg : '#000000';
 
-        <TrackActionSheet track={menuTrack} onClose={() => setMenuTrack(null)} />
-      </View>
-    );
-  }
-
-  /* ======================================================================== */
-  /* MODE 1 & 2: PLAYER + LYRICS (1-to-1 Image 2 — "From home to lyrics")     */
-  /* ======================================================================== */
   return (
-    <View style={[styles.root, { backgroundColor: stageBg }]}>
-      <View style={styles.playerContainer}>
-        {/* Top Bar: Soft Circle ⌄ • Centered Album & Track X of Y • Soft Circle ⋯ */}
-        <View style={styles.topRow}>
-          <Pressable
-            onPress={() => (viewMode === 'lyrics' ? setViewMode('player') : router.push('/library'))}
-            style={[styles.softCircleBtn, { backgroundColor: cardSurface, borderColor: cardBorder }]}
-          >
-            <Text style={[styles.softCircleGlyph, { color: primaryText }]}>
-              {viewMode === 'lyrics' ? '‹' : '⌄'}
-            </Text>
-          </Pressable>
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      {/* Ambient Artwork Wash */}
+      <View pointerEvents="none" style={styles.chameleonWrap}>
+        {chameleonUri ? (
+          <Image
+            source={{ uri: chameleonUri }}
+            style={[StyleSheet.absoluteFill, { opacity: theme.isLight ? 0.2 : 0.32 }]}
+            contentFit="cover"
+            blurRadius={65}
+            transition={500}
+          />
+        ) : (
+          <LinearGradient
+            colors={[`${theme.accent}30`, 'transparent']}
+            start={{ x: 0.15, y: 0 }}
+            end={{ x: 0.85, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+        )}
+        <LinearGradient
+          colors={['transparent', theme.bg]}
+          locations={[0.12, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+      </View>
 
-          <Pressable onPress={() => setShowSkinsModal(true)} style={{ flex: 1, alignItems: 'center' }}>
-            <Text style={[styles.topAlbumTitle, { color: primaryText }]} numberOfLines={1}>
-              {viewMode === 'lyrics'
-                ? (currentTrack?.title ?? 'LYRICS').toUpperCase()
-                : (currentTrack?.album || 'NOW PLAYING').toUpperCase()}
-            </Text>
-            <Text style={[styles.topTrackSub, { color: mutedText }]} numberOfLines={1}>
-              {viewMode === 'lyrics' ? currentTrack?.artist ?? '' : trackIndexLabel.text}
-            </Text>
-          </Pressable>
+      <ScrollView
+        contentContainerStyle={styles.scrollBody}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* TOP HEADER: Brand + Greeting (Left) & [Equalizer | Settings] Capsule (Right) */}
+        <View style={styles.topHeader}>
+          <View style={styles.brandLeft}>
+            <LokdinLogoPlaceholder size={32} color={theme.text} />
+            <View>
+              <Text style={[styles.greetingText, { color: theme.textMuted }]}>
+                {getGreeting()}
+              </Text>
+              <Text style={[styles.brandTitle, { color: theme.text, fontFamily: theme.fontFamily }]}>
+                Lokdin
+              </Text>
+            </View>
+          </View>
 
-          <Pressable
-            onPress={() => router.push('/lyrics')}
-            style={[styles.softCircleBtn, { backgroundColor: cardSurface, borderColor: cardBorder }]}
+          <View
+            style={[
+              styles.headerCapsule,
+              { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+            ]}
           >
-            <Text style={[styles.softCircleGlyph, { color: primaryText }]}>⋯</Text>
-          </Pressable>
+            <Pressable
+              onPress={() => {
+                hapticTap();
+                router.push('/dsp');
+              }}
+              style={styles.capsuleIconBtn}
+            >
+              <SlidersHorizontal size={18} color={theme.text} strokeWidth={2.1} />
+            </Pressable>
+            <View
+              style={[
+                styles.capsuleDivider,
+                { backgroundColor: theme.border },
+              ]}
+            />
+            <Pressable
+              onPress={() => {
+                hapticTap();
+                router.push('/lyrics');
+              }}
+              style={styles.capsuleIconBtn}
+            >
+              <Settings size={18} color={theme.text} strokeWidth={2.1} />
+            </Pressable>
+          </View>
         </View>
 
-        {activeLockInRule ? (
-          <Text style={[styles.statusLine, { color: glowAccent }]}>
-            AUTO-VOLUME: {activeLockInRule.name} ({Math.round(activeLockInRule.volumeCeiling * 100)}%)
-          </Text>
-        ) : toast ? (
-          <Text style={[styles.statusLine, { color: glowAccent }]}>{toast}</Text>
-        ) : null}
+        {/* RELEVANT FILTER PILLS + 1-TAP SHUFFLE */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.pillsRow}
+        >
+          <Pressable
+            onPress={handleShuffleAll}
+            style={[
+              styles.shufflePill,
+              { backgroundColor: `${theme.accent}22`, borderColor: `${theme.accent}66` },
+            ]}
+          >
+            <Shuffle size={13} color={theme.accent} strokeWidth={2.5} />
+            <Text style={[styles.shufflePillText, { color: theme.accent }]}>Shuffle</Text>
+          </Pressable>
 
-        {viewMode === 'lyrics' ? (
-          /* ============================================================== */
-          /* MODE 2: EDITORIAL LYRICS STAGE (Exact Image 2 — Phone 4)       */
-          /* ============================================================== */
-          <View style={styles.lyricsStage}>
-            {inlineLyrics.length === 0 ? (
-              <View style={styles.emptyLyricsCenter}>
-                <Text style={[styles.lyricLineIdle, { color: mutedText, textAlign: 'center' }]}>
-                  No offline lyrics saved for this song yet.
-                </Text>
-                <Pressable
-                  onPress={() => router.push('/lyrics')}
-                  style={[styles.fetchLyricsBtn, { backgroundColor: glowAccent }]}
+          {HOME_PILLS.map((pill) => {
+            const active = activePill === pill.id;
+            return (
+              <Pressable
+                key={pill.id}
+                onPress={() => {
+                  hapticSnap();
+                  setActivePill(pill.id);
+                }}
+                style={[
+                  styles.filterPill,
+                  {
+                    backgroundColor: active ? activePillBg : theme.surfaceAlt,
+                    borderColor: active ? activePillBg : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterPillText,
+                    { color: active ? activePillText : theme.text },
+                  ]}
                 >
-                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
-                    Find Synced Lyrics
+                  {pill.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* UPDATE BANNER (Only shown when a newer GitHub APK release exists) */}
+        {updateInfo?.hasUpdate && (
+          <Pressable
+            onPress={() => {
+              hapticMedium();
+              openUpdateDownload(updateInfo.downloadUrl);
+            }}
+            style={[
+              styles.updateBanner,
+              { backgroundColor: theme.surfaceAlt, borderColor: theme.accent },
+            ]}
+          >
+            <Download size={18} color={theme.accent} strokeWidth={2.2} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.updateTitle, { color: theme.text }]}>
+                Lokdin v{updateInfo.latestVersion} is available
+              </Text>
+              <Text style={[styles.updateSub, { color: theme.textMuted }]}>
+                Installed v{updateInfo.currentVersion} • Tap to download APK
+              </Text>
+            </View>
+            <ChevronRight size={18} color={theme.textMuted} />
+          </Pressable>
+        )}
+
+        {/* COMPACT 2x2 JUMP BACK IN GRID */}
+        {jumpBackTracks.length > 0 && (
+          <View style={styles.quickGrid}>
+            {jumpBackTracks.map((track, idx) => {
+              const active = currentTrack?.id === track.id;
+              return (
+                <Pressable
+                  key={`jb-${track.id}-${idx}`}
+                  onPress={() => handlePlay(track, jumpBackTracks, idx)}
+                  onLongPress={() => {
+                    hapticMedium();
+                    setMenuTrack(track);
+                  }}
+                  style={[
+                    styles.quickTile,
+                    {
+                      backgroundColor: theme.surfaceAlt,
+                      borderColor: active ? theme.accent : theme.border,
+                    },
+                  ]}
+                >
+                  <TrackArtwork
+                    uri={track.uri}
+                    artworkUri={track.artworkUri}
+                    size={54}
+                    borderRadius={10}
+                    theme={theme}
+                  />
+                  <View style={styles.quickTileMeta}>
+                    <Text
+                      style={[
+                        styles.quickTileTitle,
+                        { color: active ? theme.accent : theme.text },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {track.title}
+                    </Text>
+                    <Text
+                      style={[styles.quickTileSub, { color: theme.textMuted }]}
+                      numberOfLines={1}
+                    >
+                      {track.artist}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+
+        {/* 1. NEW SONGS / ACTIVE PILL SPOTLIGHT */}
+        <View style={styles.sectionBlock}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: theme.text, fontFamily: theme.fontFamily },
+            ]}
+          >
+            {spotlightHeading}
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.hScroll}
+          >
+            {spotlightTracks.map((track, idx) => (
+              <Pressable
+                key={`spot-${track.id}-${idx}`}
+                onPress={() => handlePlay(track, spotlightTracks, idx)}
+                onLongPress={() => {
+                  hapticMedium();
+                  setMenuTrack(track);
+                }}
+                style={[styles.portraitCard, { borderColor: theme.border }]}
+              >
+                <TrackArtwork
+                  uri={track.uri}
+                  artworkUri={track.artworkUri}
+                  size={HERO_CARD_W}
+                  borderRadius={22}
+                  theme={theme}
+                />
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={['transparent', 'rgba(8,10,12,0.48)', 'rgba(8,10,12,0.95)']}
+                  locations={[0.38, 0.72, 1]}
+                  style={StyleSheet.absoluteFill}
+                />
+                <View style={styles.portraitBottomRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.portraitTitle} numberOfLines={1}>
+                      {track.title}
+                    </Text>
+                    <Text style={styles.portraitSub} numberOfLines={1}>
+                      {track.artist}
+                    </Text>
+                  </View>
+                  <View style={styles.heroPlayBubble}>
+                    <Play size={14} color="#000000" fill="#000000" style={{ marginLeft: 1.5 }} />
+                  </View>
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+
+        {/* 2. FAVORITES */}
+        {activePill !== 'favorites' && (
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionHeaderSpread}>
+              <Text
+                style={[
+                  styles.sectionTitleInline,
+                  { color: theme.text, fontFamily: theme.fontFamily },
+                ]}
+              >
+                {hasLikedSongs ? 'Favorites' : 'Top Songs'}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  hapticTap();
+                  router.push('/playlists');
+                }}
+                style={styles.seeAllBtn}
+              >
+                <Text style={{ color: theme.textMuted, fontSize: 12.5, fontWeight: '600' }}>
+                  See all
+                </Text>
+                <ChevronRight size={15} color={theme.textMuted} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.hScroll}
+            >
+              {favoriteTracks.map((track, idx) => (
+                <Pressable
+                  key={`fav-${track.id}-${idx}`}
+                  onPress={() => handlePlay(track, favoriteTracks, idx)}
+                  onLongPress={() => {
+                    hapticMedium();
+                    setMenuTrack(track);
+                  }}
+                  style={styles.squareCard}
+                >
+                  <View style={styles.squareArtWrap}>
+                    <TrackArtwork
+                      uri={track.uri}
+                      artworkUri={track.artworkUri}
+                      size={152}
+                      borderRadius={16}
+                      theme={theme}
+                    />
+                    <View style={styles.cornerPlayBadge}>
+                      <Play size={12} color="#FFFFFF" fill="#FFFFFF" style={{ marginLeft: 1 }} />
+                    </View>
+                  </View>
+                  <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                    {track.title}
+                  </Text>
+                  <Text style={[styles.cardSub, { color: theme.textMuted }]} numberOfLines={1}>
+                    {track.artist}
                   </Text>
                 </Pressable>
-              </View>
-            ) : (
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ gap: 16, paddingVertical: 14 }}
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* 3. ALBUMS */}
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderSpread}>
+            <Text
+              style={[
+                styles.sectionTitleInline,
+                { color: theme.text, fontFamily: theme.fontFamily },
+              ]}
+            >
+              Albums
+            </Text>
+            <Pressable
+              onPress={() => {
+                hapticTap();
+                router.push('/library');
+              }}
+              style={styles.seeAllBtn}
+            >
+              <Text style={{ color: theme.textMuted, fontSize: 12.5, fontWeight: '600' }}>
+                Library
+              </Text>
+              <ChevronRight size={15} color={theme.textMuted} />
+            </Pressable>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.hScroll}
+          >
+            {albumGroups.map((grp, idx) => (
+              <Pressable
+                key={`alb-${grp.album}-${idx}`}
+                onPress={() => handlePlay(grp.tracks[0], grp.tracks, 0)}
+                style={styles.squareCard}
               >
-                {inlineLyrics.map((line, idx) => {
-                  const active = idx === activeLyricIdx;
-                  const past = activeLyricIdx >= 0 && idx < activeLyricIdx;
+                <TrackArtwork
+                  uri={grp.cover.uri}
+                  artworkUri={grp.cover.artworkUri}
+                  size={152}
+                  borderRadius={16}
+                  theme={theme}
+                />
+                <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                  {grp.album}
+                </Text>
+                <Text style={[styles.cardSub, { color: theme.textMuted }]} numberOfLines={1}>
+                  {grp.artist}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+
+        {/* 4. ARTISTS */}
+        <View style={styles.sectionBlock}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: theme.text, fontFamily: theme.fontFamily },
+            ]}
+          >
+            Artists
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.hScroll}
+          >
+            {artistGroups.map((art) => (
+              <Pressable
+                key={art.name}
+                onPress={() => handlePlay(art.tracks[0], art.tracks, 0)}
+                style={styles.artistCard}
+              >
+                <View style={[styles.artistRing, { borderColor: theme.border }]}>
+                  <TrackArtwork
+                    uri={art.cover?.uri}
+                    artworkUri={art.cover?.artworkUri}
+                    size={112}
+                    borderRadius={56}
+                    theme={theme}
+                  />
+                </View>
+                <Text style={[styles.artistName, { color: theme.text }]} numberOfLines={1}>
+                  {art.name}
+                </Text>
+                <Text style={[styles.artistSub, { color: theme.textMuted }]} numberOfLines={1}>
+                  {art.tracks.length} {art.tracks.length === 1 ? 'song' : 'songs'}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+
+        {/* 5. QUICK PICKS (4-Row Paged Song List) */}
+        <View style={styles.sectionBlock}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: theme.text, fontFamily: theme.fontFamily },
+            ]}
+          >
+            Quick Picks
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            snapToInterval={MIX_COL_W + 14}
+            decelerationRate="fast"
+            contentContainerStyle={styles.hScroll}
+          >
+            {quickPickColumns.map((col, colIdx) => (
+              <View key={`qp-${colIdx}`} style={[styles.mixCol, { width: MIX_COL_W }]}>
+                {col.map((track, rowIdx) => {
+                  const globalIdx = colIdx * 4 + rowIdx;
+                  const active = currentTrack?.id === track.id;
                   return (
                     <Pressable
-                      key={`${line.timeMs}-${idx}`}
-                      onPress={() => line.timeMs >= 0 && handleSeek(line.timeMs)}
+                      key={`${track.id}-${rowIdx}`}
+                      onPress={() => handlePlay(track, pillTracks, globalIdx)}
+                      onLongPress={() => {
+                        hapticMedium();
+                        setMenuTrack(track);
+                      }}
+                      style={styles.mixSongRow}
                     >
-                      <Text
-                        style={[
-                          styles.lyricLine,
-                          {
-                            color: active
-                              ? glowAccent
-                              : past
-                              ? mutedText
-                              : primaryText,
-                            opacity: active ? 1 : past ? 0.52 : 0.84,
-                          },
-                          active && styles.lyricLineActive,
-                        ]}
+                      <TrackArtwork
+                        uri={track.uri}
+                        artworkUri={track.artworkUri}
+                        size={52}
+                        borderRadius={10}
+                        theme={theme}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.mixSongTitle,
+                            { color: active ? theme.accent : theme.text },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {track.title}
+                        </Text>
+                        <Text
+                          style={[styles.mixSongArtist, { color: theme.textMuted }]}
+                          numberOfLines={1}
+                        >
+                          {track.artist}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          hapticTap();
+                          setMenuTrack(track);
+                        }}
+                        style={styles.rowMoreBtn}
                       >
-                        {line.text}
-                      </Text>
+                        <MoreVertical size={18} color={theme.textMuted} />
+                      </Pressable>
                     </Pressable>
                   );
                 })}
-              </ScrollView>
-            )}
-          </View>
-        ) : (
-          /* ============================================================== */
-          /* MODE 1: REACTIVE GLOWING ARTWORK STAGE (Exact Image 2 P2 & P3) */
-          /* ============================================================== */
-          <View style={styles.artStage}>
-            {/* Ambient multi-layer coral/crimson aura that lights up when Playing */}
-            {playback.isPlaying && (
-              <>
-                <View
-                  pointerEvents="none"
-                  style={[
-                    styles.artAuraOuter,
-                    {
-                      width: ART_SIZE + 26,
-                      height: ART_SIZE + 26,
-                      backgroundColor: 'rgba(242, 46, 70, 0.14)',
-                    },
-                  ]}
-                />
-                <View
-                  pointerEvents="none"
-                  style={[
-                    styles.artAuraInner,
-                    {
-                      width: ART_SIZE + 12,
-                      height: ART_SIZE + 12,
-                      backgroundColor: 'rgba(242, 46, 70, 0.22)',
-                    },
-                  ]}
-                />
-              </>
-            )}
-
-            <Pressable
-              onPress={handleTogglePlay}
-              style={[
-                styles.artFrame,
-                {
-                  width: ART_SIZE,
-                  height: ART_SIZE,
-                  shadowColor: playback.isPlaying ? glowAccent : '#000000',
-                  shadowOpacity: playback.isPlaying ? 0.55 : 0.18,
-                  shadowRadius: playback.isPlaying ? 26 : 16,
-                  elevation: playback.isPlaying ? 18 : 8,
-                },
-              ]}
-            >
-              <TrackArtwork
-                uri={currentTrack?.uri}
-                artworkUri={currentTrack?.artworkUri}
-                size={ART_SIZE}
-                borderRadius={26}
-                theme={theme}
-                fallbackLabel={playback.isPlaying ? '♫' : '♪'}
-              />
-            </Pressable>
-          </View>
-        )}
-
-        {/* Title Row (Only on Main Player mode — Image 2 Phones 2 & 3) */}
-        {viewMode === 'player' && (
-          <View style={styles.titleRow}>
-            <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={[styles.songTitle, { color: primaryText }]} numberOfLines={1}>
-                {(currentTrack?.title ?? 'NO SONG PLAYING').toUpperCase()}
-              </Text>
-              <Text style={[styles.songArtist, { color: mutedText }]} numberOfLines={1}>
-                {currentTrack?.artist ?? 'Pick a song from Library'}
-              </Text>
-            </View>
-
-            <Pressable
-              onPress={() => {
-                if (!currentTrack) return;
-                addBookmark(currentTrack, playback.positionMs);
-                flashToast(`Bookmarked @ ${formatTime(playback.positionMs)}`);
-              }}
-              style={styles.inlineIconBtn}
-            >
-              <Text style={{ color: mutedText, fontSize: 22, fontWeight: '600' }}>＋</Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                if (!currentTrack) return;
-                toggleFavorite(currentTrack.id);
-                flashToast(isFav ? 'Removed from Favorites' : 'Added to Favorites ♥');
-              }}
-              style={styles.inlineIconBtn}
-            >
-              <Text style={{ color: isFav ? glowAccent : mutedText, fontSize: 22 }}>
-                {isFav ? '♥' : '♡'}
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-        {/* Glowing Scrubber */}
-        <GlowScrubber
-          positionMs={playback.positionMs}
-          durationMs={activeDurationMs}
-          isPlaying={playback.isPlaying}
-          accent={glowAccent}
-          showTimes={viewMode === 'player'}
-          dark={isDarkTheme}
-          onSeek={handleSeek}
-        />
-
-        {/* Tactile Neumorphic Transport Row (Exact Image 2 Phones 2, 3 & 4) */}
-        <View style={styles.transportRow}>
-          {viewMode === 'player' && (
-            <Pressable
-              onPress={() => {
-                setShuffleOn((s) => !s);
-                flashToast(!shuffleOn ? 'Shuffle On' : 'Shuffle Off');
-              }}
-              style={styles.sideActionBtn}
-            >
-              <Text style={{ color: shuffleOn ? glowAccent : mutedText, fontSize: 17, fontWeight: '700' }}>
-                ⇄
-              </Text>
-            </Pressable>
-          )}
-
-          <Pressable
-            onPress={handleSkipPrev}
-            style={[
-              styles.tactileSkipBtn,
-              { backgroundColor: cardSurface, borderColor: cardBorder },
-            ]}
-          >
-            <Text style={[styles.tactileSkipGlyph, { color: primaryText }]}>⏮</Text>
-          </Pressable>
-
-          {/* Hero Glowing Play/Pause Orb */}
-          <View style={styles.playOrbWrap}>
-            {playback.isPlaying && (
-              <View
-                pointerEvents="none"
-                style={[styles.playOrbAura, { backgroundColor: 'rgba(242, 46, 70, 0.24)' }]}
-              />
-            )}
-            <Pressable
-              onPress={handleTogglePlay}
-              style={[
-                styles.playOrb,
-                playback.isPlaying
-                  ? {
-                      backgroundColor: glowAccent,
-                      borderColor: '#FF5B71',
-                      shadowColor: glowAccent,
-                      shadowOpacity: 0.65,
-                      shadowRadius: 18,
-                      elevation: 14,
-                    }
-                  : {
-                      backgroundColor: cardSurface,
-                      borderColor: cardBorder,
-                      shadowColor: '#000000',
-                      shadowOpacity: 0.14,
-                      shadowRadius: 12,
-                      elevation: 6,
-                    },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.playOrbGlyph,
-                  { color: playback.isPlaying ? '#FFFFFF' : glowAccent },
-                ]}
-              >
-                {playback.isPlaying ? '❚❚' : '▶'}
-              </Text>
-            </Pressable>
-          </View>
-
-          <Pressable
-            onPress={handleSkipNext}
-            style={[
-              styles.tactileSkipBtn,
-              { backgroundColor: cardSurface, borderColor: cardBorder },
-            ]}
-          >
-            <Text style={[styles.tactileSkipGlyph, { color: primaryText }]}>⏭</Text>
-          </Pressable>
-
-          {viewMode === 'player' && (
-            <Pressable onPress={() => router.push('/dsp')} style={styles.sideActionBtn}>
-              <Text style={{ color: repeatMode > 0 ? glowAccent : mutedText, fontSize: 17, fontWeight: '700' }}>
-                ⫼
-              </Text>
-            </Pressable>
-          )}
+              </View>
+            ))}
+          </ScrollView>
         </View>
+      </ScrollView>
 
-        {/* Bottom 3-Part Utility Dock (Image 2: Lyrics • Output Device • Expand Queue) */}
-        {viewMode === 'player' && (
-          <View style={styles.bottomUtilityRow}>
-            <Pressable
-              onPress={() => setViewMode('lyrics')}
-              style={[styles.softCircleBtn, { backgroundColor: cardSurface, borderColor: cardBorder }]}
-            >
-              <Text style={{ color: primaryText, fontSize: 15, fontWeight: '800' }}>❝</Text>
-            </Pressable>
+      <BitChordContextMenu
+        visible={Boolean(menuTrack)}
+        onClose={() => setMenuTrack(null)}
+        topActions={
+          menuTrack
+            ? [
+                {
+                  label: favIds.has(menuTrack.id) ? 'Liked' : 'Like',
+                  Icon: Star,
+                  active: favIds.has(menuTrack.id),
+                  onPress: () => toggleFavorite(menuTrack.id),
+                },
+              ]
+            : []
+        }
+        items={
+          menuTrack
+            ? [
+                {
+                  label: 'Play next',
+                  Icon: ListStart,
+                  onPress: () => playNext(menuTrack),
+                },
+                {
+                  label: 'Add to queue',
+                  Icon: ListPlus,
+                  onPress: () => addToQueue(menuTrack),
+                },
+                {
+                  label: 'Equalizer',
+                  Icon: SlidersHorizontal,
+                  dividerAbove: true,
+                  onPress: () => router.push('/dsp'),
+                },
+                {
+                  label: 'Song Info',
+                  sublabel: `${menuTrack.artist} • ${menuTrack.album}`,
+                  Icon: Info,
+                  onPress: () => router.push('/lyrics'),
+                },
+              ]
+            : []
+        }
+      />
 
-            <Pressable
-              onPress={() => setShowAudioInfoModal(true)}
-              style={styles.outputDeviceBtn}
-            >
-              <Text style={{ color: mutedText, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
-                🔊  {audioInfo?.deviceName ?? 'Phone Speaker'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => setViewMode('queue')}
-              style={[styles.softCircleBtn, { backgroundColor: cardSurface, borderColor: cardBorder }]}
-            >
-              <Text style={{ color: primaryText, fontSize: 15, fontWeight: '800' }}>☰</Text>
-            </Pressable>
-          </View>
-        )}
-      </View>
-
-      {/* Song ⋯ Action Sheet */}
-      <TrackActionSheet track={menuTrack} onClose={() => setMenuTrack(null)} />
-
-      {/* Audio Quality Modal */}
-      <Modal
-        visible={showAudioInfoModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAudioInfoModal(false)}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowAudioInfoModal(false)}>
-          <View style={[styles.modalCard, { backgroundColor: cardSurface, borderColor: cardBorder }]}>
-            <Text style={[styles.modalTitle, { color: primaryText }]}>Audio Quality & Output</Text>
-            <View style={[styles.chainNode, { backgroundColor: stageBg }]}>
-              <Text style={[styles.chainLabel, { color: mutedText }]}>1. SONG FILE</Text>
-              <Text style={[styles.chainVal, { color: primaryText }]}>
-                {audioInfo
-                  ? `${audioInfo.sourceSampleRateHz / 1000} kHz • ${audioInfo.sourceBitDepth}-bit`
-                  : 'Waiting for song...'}
-              </Text>
-            </View>
-            <View style={[styles.chainNode, { backgroundColor: stageBg }]}>
-              <Text style={[styles.chainLabel, { color: mutedText }]}>2. SOUND ENGINE</Text>
-              <Text style={[styles.chainVal, { color: glowAccent }]}>
-                64-bit High-Precision Audio Processing
-              </Text>
-            </View>
-            <View style={[styles.chainNode, { backgroundColor: stageBg }]}>
-              <Text style={[styles.chainLabel, { color: mutedText }]}>3. OUTPUT DEVICE</Text>
-              <Text style={[styles.chainVal, { color: primaryText }]}>
-                {audioInfo
-                  ? `${audioInfo.deviceName} • ${audioInfo.outputSampleRateHz / 1000} kHz / ${audioInfo.outputBitDepth}-bit`
-                  : 'Phone Speaker'}
-              </Text>
-              {btCodec?.connected && (
-                <Text style={{ color: glowAccent, fontSize: 11, fontWeight: '700' }}>
-                  Bluetooth: {btCodec.codecName} ({btCodec.sampleRateHz / 1000} kHz)
-                </Text>
-              )}
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
-
-      {/* Theme Picker Modal */}
-      <Modal
-        visible={showSkinsModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowSkinsModal(false)}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowSkinsModal(false)}>
-          <View style={[styles.modalCard, { backgroundColor: cardSurface, borderColor: cardBorder }]}>
-            <Text style={[styles.modalTitle, { color: primaryText }]}>App Theme</Text>
-            <View style={styles.chipGrid}>
-              {(Object.keys(THEMES) as ThemeId[]).map((id) => {
-                const t = THEMES[id];
-                const active = id === themeId;
-                return (
-                  <Pressable
-                    key={id}
-                    onPress={() => {
-                      setThemeId(id);
-                      setShowSkinsModal(false);
-                    }}
-                    style={[
-                      styles.skinChip,
-                      {
-                        backgroundColor: active ? glowAccent : stageBg,
-                        borderColor: active ? glowAccent : cardBorder,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: active ? '#FFFFFF' : primaryText,
-                        fontWeight: '700',
-                        fontSize: 12,
-                      }}
-                    >
-                      {t.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
+      <OnboardingModal
+        visible={showOnboarding}
+        onComplete={() => setShowOnboarding(false)}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  /* --- MODE 1 & 2 (Image 2 Light Tactile / Adaptive) --- */
   root: { flex: 1 },
-  playerContainer: {
-    flex: 1,
-    paddingHorizontal: 22,
-    paddingTop: 10,
-    paddingBottom: 14,
-    justifyContent: 'space-between',
-    maxWidth: 500,
-    width: '100%',
-    alignSelf: 'center',
-  },
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  softCircleBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  softCircleGlyph: { fontSize: 17, fontWeight: '800' },
-  topAlbumTitle: { fontSize: 12, fontWeight: '900', letterSpacing: 0.8 },
-  topTrackSub: { fontSize: 11, fontWeight: '600', marginTop: 1 },
-  statusLine: { fontSize: 11, fontWeight: '800', textAlign: 'center' },
-  artStage: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-    marginVertical: 4,
-  },
-  artAuraOuter: { position: 'absolute', borderRadius: 36 },
-  artAuraInner: { position: 'absolute', borderRadius: 32 },
-  artFrame: { borderRadius: 26, overflow: 'hidden' },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  songTitle: { fontSize: 21, fontWeight: '900', letterSpacing: -0.3 },
-  songArtist: { fontSize: 14, fontWeight: '600', marginTop: 2 },
-  inlineIconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
-  scrubHit: { paddingVertical: 8 },
-  scrubTrack: { height: 5, borderRadius: 3, justifyContent: 'center' },
-  scrubFill: { height: '100%', borderRadius: 3 },
-  scrubThumb: {
+  chameleonWrap: {
     position: 'absolute',
-    width: 15,
-    height: 15,
-    borderRadius: 8,
-    borderWidth: 3.5,
-  },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  timeText: { fontSize: 11, fontWeight: '700', fontFamily: 'monospace' },
-  transportRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingVertical: 4,
-  },
-  sideActionBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  tactileSkipBtn: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  tactileSkipGlyph: { fontSize: 17, fontWeight: '900' },
-  playOrbWrap: { width: 86, height: 86, alignItems: 'center', justifyContent: 'center' },
-  playOrbAura: { position: 'absolute', width: 86, height: 86, borderRadius: 43 },
-  playOrb: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playOrbGlyph: { fontSize: 24, fontWeight: '900' },
-  bottomUtilityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 2,
-  },
-  outputDeviceBtn: { paddingHorizontal: 14, paddingVertical: 8, maxWidth: '58%' },
-  lyricsStage: { flex: 1, paddingVertical: 6 },
-  emptyLyricsCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 20 },
-  lyricLine: { fontSize: 22, fontWeight: '700', lineHeight: 30, letterSpacing: -0.3 },
-  lyricLineActive: { fontSize: 25, fontWeight: '900', lineHeight: 33 },
-  lyricLineIdle: { fontSize: 15, fontWeight: '600' },
-  fetchLyricsBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999 },
-
-  /* --- MODE 3 (Image 1 Phone 3 Obsidian Expanded Queue) --- */
-  darkQueueRoot: { flex: 1, backgroundColor: '#0A0A0C' },
-  darkQueueScroll: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 20, gap: 14 },
-  darkCircleBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#17171B',
-    borderWidth: 1,
-    borderColor: '#26262C',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  darkCircleGlyph: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  livePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 999,
-    backgroundColor: '#151211',
-    borderWidth: 1,
-  },
-  liveDot: { width: 7, height: 7, borderRadius: 4 },
-  liveText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900', letterSpacing: 0.6 },
-  heroCard: {
-    alignSelf: 'center',
-    borderRadius: 28,
-    overflow: 'hidden',
-    backgroundColor: '#18181C',
-    position: 'relative',
-  },
-  heroScrim: {
-    position: 'absolute',
+    top: 0,
     left: 0,
     right: 0,
-    bottom: 0,
-    height: '56%',
-    backgroundColor: 'rgba(10,10,12,0.7)',
+    height: 290,
+    overflow: 'hidden',
   },
-  heroTopOverlay: {
-    position: 'absolute',
-    top: 14,
-    left: 14,
-    right: 14,
+  scrollBody: { paddingTop: 10, paddingBottom: 165, gap: 22 },
+  topHeader: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    paddingHorizontal: 16,
   },
-  heroBadgePill: {
+  brandLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(12,12,14,0.52)',
-    paddingLeft: 4,
-    paddingRight: 12,
-    paddingVertical: 4,
-    borderRadius: 999,
+    gap: 11,
   },
-  heroBadgeCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#FFFFFF',
+  greetingText: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  brandTitle: {
+    fontSize: 21,
+    fontWeight: '900',
+    letterSpacing: -0.4,
+    marginTop: -2,
+  },
+  headerCapsule: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 4,
+    height: 40,
   },
-  heroBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-  heroExpandCircle: {
+  capsuleIconBtn: {
     width: 36,
     height: 36,
-    borderRadius: 18,
-    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroBottomOverlay: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 16,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+  capsuleDivider: {
+    width: 1,
+    height: 18,
   },
-  heroTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '900', lineHeight: 25 },
-  heroMeta: { color: 'rgba(255,255,255,0.78)', fontSize: 12, fontWeight: '600', marginTop: 4 },
-  heroFloatBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: 'rgba(20,20,24,0.78)',
+  pillsRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  shufflePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  darkControlRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  darkTimePill: {
-    backgroundColor: '#17171B',
     borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
   },
-  darkTimeText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', fontFamily: 'monospace' },
-  coralPlayPill: {
-    width: 56,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
+  shufflePillText: {
+    fontSize: 13,
+    fontWeight: '800',
   },
-  vinylCounterWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 'auto' },
-  vinylCounterText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-  miniVinylDisc: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#143040',
-    borderWidth: 3,
-    borderColor: '#22495E',
-    alignItems: 'center',
-    justifyContent: 'center',
+  filterPill: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 17,
+    paddingVertical: 9,
   },
-  miniVinylCore: { width: 14, height: 14, borderRadius: 7 },
-  queuePill: {
+  filterPillText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  updateBanner: {
+    marginHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: '#141417',
     borderWidth: 1,
-    borderColor: '#202025',
-    borderRadius: 22,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  queueTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  queueSub: { color: '#8E8E95', fontSize: 12, marginTop: 2 },
-  queueActionCircle: {
+  updateTitle: { fontSize: 14, fontWeight: '700' },
+  updateSub: { fontSize: 11.5, marginTop: 1 },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 9,
+    paddingHorizontal: 16,
+  },
+  quickTile: {
+    width: '48.6%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 5,
+    paddingRight: 10,
+  },
+  quickTileMeta: { flex: 1, gap: 1 },
+  quickTileTitle: { fontSize: 12.5, fontWeight: '800' },
+  quickTileSub: { fontSize: 11, fontWeight: '500' },
+  sectionBlock: { gap: 12 },
+  sectionHeaderSpread: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+  },
+  seeAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  sectionTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    paddingHorizontal: 16,
+  },
+  sectionTitleInline: {
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  hScroll: { paddingHorizontal: 16, gap: 14 },
+  portraitCard: {
+    width: HERO_CARD_W,
+    height: Math.round(HERO_CARD_W * 1.15),
+    borderRadius: 22,
+    overflow: 'hidden',
+    backgroundColor: '#121214',
+    borderWidth: 1,
+    justifyContent: 'flex-end',
+  },
+  portraitBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 10,
+    padding: 14,
+  },
+  portraitTitle: { color: '#FFFFFF', fontSize: 17.5, fontWeight: '800' },
+  portraitSub: { color: 'rgba(255,255,255,0.72)', fontSize: 12.5, fontWeight: '500', marginTop: 1 },
+  heroPlayBubble: {
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: '#1F1F24',
+    backgroundColor: 'rgba(255,255,255,0.92)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-
-  /* --- MODALS --- */
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.62)',
-    justifyContent: 'flex-end',
-    padding: 16,
+  squareCard: { width: 152, gap: 6 },
+  squareArtWrap: { width: 152, height: 152, position: 'relative' },
+  cornerPlayBadge: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(12,12,15,0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalCard: { borderWidth: 1, borderRadius: 24, padding: 18, gap: 12 },
-  modalTitle: { fontSize: 17, fontWeight: '900' },
-  chainNode: { borderRadius: 14, padding: 12, gap: 3 },
-  chainLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  chainVal: { fontSize: 13, fontWeight: '700' },
-  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  skinChip: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 9 },
+  cardTitle: { fontSize: 14, fontWeight: '700', marginTop: 2 },
+  cardSub: { fontSize: 12, fontWeight: '500', marginTop: -2 },
+  artistCard: { width: 118, alignItems: 'center', gap: 6 },
+  artistRing: {
+    padding: 3,
+    borderRadius: 62,
+    borderWidth: 1,
+  },
+  artistName: { fontSize: 13.5, fontWeight: '700', textAlign: 'center', marginTop: 2 },
+  artistSub: { fontSize: 11.5, fontWeight: '500', marginTop: -3 },
+  mixCol: { gap: 12 },
+  mixSongRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  mixSongTitle: { fontSize: 14.5, fontWeight: '700' },
+  mixSongArtist: { fontSize: 12.5, marginTop: 2 },
+  rowMoreBtn: { width: 32, height: 36, alignItems: 'center', justifyContent: 'center' },
 });
