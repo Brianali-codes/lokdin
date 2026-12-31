@@ -58,7 +58,7 @@ class LokdinPlaybackService : MediaLibraryService() {
         )
     }
 
-    private fun loadAutoTracks(): List> {
+    private fun loadAutoTracks(): List<Map<String, Any?>> {
         return try {
             LokdinLibraryScanner.scanLibrary(applicationContext, emptyList(), 5000)
         } catch (_: Exception) {
@@ -424,7 +424,7 @@ class LokdinPlaybackService : MediaLibraryService() {
 
         fun setQueueWithMetadata(
             context: Context,
-            tracks: List>,
+            tracks: List<Map<String, Any?>>,
             startIndex: Int
         ) = runOnMain {
             ensureServiceStarted(context)
