@@ -3,11 +3,12 @@ import type BottomSheet from '@gorhom/bottom-sheet';
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   Activity,
-  AudioWaveform,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Cpu,
   Disc3,
   Equal,
@@ -38,7 +39,8 @@ import {
   Sun,
   Volume1,
   Volume2,
-  Waves,
+  Wand2,
+  Waves
 } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -53,16 +55,17 @@ import {
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  cancelAnimation,
   Easing,
+  Extrapolation,
+  FadeIn,
+  FadeOut,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
-  withRepeat,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Path } from 'react-native-svg';
 import { audioEngine } from '../audio/engine';
 import type {
   AudioInfoSnapshot,
@@ -70,22 +73,38 @@ import type {
   FadeCurveType,
   PlaybackSnapshot,
 } from '../audio/engineContract';
-import { parseLrc, type LrcLine } from '../audio/libraryUtils';
+import { type LrcLine, parseLrc } from '../audio/libraryUtils';
+import { useSyncedAudioLevels } from '../audio/visualizerEngine';
 import { BitChordContextMenu } from '../components/BitChordContextMenu';
+import { FocusLyricsView } from '../components/FocusLyricsView';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { MOTION, SpringPressable } from '../components/MotionPrimitives';
 import { PlayEffectsSheet } from '../components/PlayEffectsSheet';
+import { PlayerArtworkStage } from '../components/PlayerArtworkStage';
+import { PlayerStyleSheetModal } from '../components/PlayerStyleSheetModal';
+import { SyncedVisualizer } from '../components/SyncedVisualizer';
+import { PlayingEqBadge } from '../components/PlayingEqBadge';
+import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { useAppearance } from '../theme/appearanceStore';
-import { getLokdinTheme, THEMES, type ThemeId } from '../theme/themes';
+import { getAdaptiveTrackAccent } from '../theme/adaptiveAccent';
+import { type ArtworkStyle, usePlayerStyle } from '../theme/playerStyleStore';
+import { getLokdinTheme, type ThemeId, THEMES } from '../theme/themes';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 
-const SCREEN_W = Dimensions.get('window').width;
 const SCREEN_H = Dimensions.get('window').height;
 const HERO_ART_H = Math.round(SCREEN_H * 0.43);
-const VINYL_SIZE = Math.min(252, SCREEN_W - 92);
-const VIZ_BARS = 26;
 const WAVE_BARS = 38;
+
+const STAGE_CYCLE: ArtworkStyle[] = ['dissolve', 'framed', 'vinyl', 'cd', 'orb'];
+const STAGE_NAMES: Record<ArtworkStyle, string> = {
+  dissolve: 'Full-Bleed Artwork',
+  framed: 'Framed Studio Card',
+  vinyl: 'Vinyl Turntable',
+  cd: 'Spinning CD',
+  orb: 'Pulse Orb',
+};
 
 const backdropArtCache = new Map<string, string | null>();
 
@@ -278,228 +297,19 @@ const WaveformScrubber = memo(function WaveformScrubber({
   );
 });
 
-const SpinningVinylStage = memo(function SpinningVinylStage({
-  isPlaying,
-  uri,
-  artworkUri,
-  theme,
-  onDoubleTap,
-}: {
-  isPlaying: boolean;
-  uri?: string;
-  artworkUri?: string | null;
-  theme: ReturnType<typeof useLokdinApp>['theme'];
-  onDoubleTap: () => void;
-}) {
-  const rotation = useSharedValue(0);
-  const armAngle = useSharedValue(isPlaying ? 24 : -4);
-
-  useEffect(() => {
-    armAngle.value = withSpring(isPlaying ? 24 : -4, {
-      damping: 15,
-      stiffness: 110,
-      mass: 0.9,
-    });
-
-    if (isPlaying) {
-      rotation.value = withRepeat(
-        withTiming(rotation.value + 360, {
-          duration: 7500,
-          easing: Easing.linear,
-        }),
-        -1,
-        false
-      );
-    } else {
-      cancelAnimation(rotation);
-    }
-  }, [isPlaying, rotation, armAngle]);
-
-  const spinStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${rotation.value % 360}deg` }],
-  }));
-
-  // Rotates cleanly around the top-right bearing (x=18, y=18 in a 90x156 arm box)
-  const armStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: -27 },
-      { translateY: -60 },
-      { rotate: `${armAngle.value}deg` },
-      { translateX: 27 },
-      { translateY: 60 },
-    ],
-  }));
-
-  const doubleTap = useMemo(
-    () =>
-      Gesture.Tap()
-        .numberOfTaps(2)
-        .runOnJS(true)
-        .onEnd(() => {
-          hapticMedium();
-          onDoubleTap();
-        }),
-    [onDoubleTap]
-  );
-
-  const half = VINYL_SIZE / 2;
-  const labelSize = Math.round(VINYL_SIZE * 0.44);
-
-  return (
-    <GestureDetector gesture={doubleTap}>
-      <View style={styles.vinylStageCenter}>
-        <View style={{ position: 'relative', alignItems: 'center', justifyContent: 'center' }}>
-          <View
-            style={[
-              styles.vinylGlowRing,
-              {
-                borderColor: `${theme.accent}55`,
-                backgroundColor: theme.isLight ? 'rgba(0,0,0,0.06)' : 'rgba(0,0,0,0.3)',
-              },
-            ]}
-          >
-            <Animated.View style={[styles.vinylDiscWrap, spinStyle]}>
-              <Svg width={VINYL_SIZE} height={VINYL_SIZE} viewBox={`0 0 ${VINYL_SIZE} ${VINYL_SIZE}`}>
-                <Circle cx={half} cy={half} r={half - 2} fill="#111316" />
-                <Circle cx={half} cy={half} r={half * 0.90} fill="none" stroke="rgba(255,255,255,0.09)" strokeWidth={1.2} />
-                <Circle cx={half} cy={half} r={half * 0.80} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth={1} />
-                <Circle cx={half} cy={half} r={half * 0.70} fill="none" stroke="rgba(255,255,255,0.09)" strokeWidth={1.2} />
-                <Circle cx={half} cy={half} r={half * 0.60} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth={1} />
-                <Circle cx={half} cy={half} r={half * 0.49} fill="none" stroke={theme.accent} strokeWidth={1.6} opacity={0.75} />
-              </Svg>
-
-              <View
-                style={[
-                  styles.vinylLabelCenter,
-                  { width: labelSize, height: labelSize, borderRadius: labelSize / 2 },
-                ]}
-              >
-                <TrackArtwork
-                  uri={uri}
-                  artworkUri={artworkUri}
-                  size={labelSize}
-                  borderRadius={labelSize / 2}
-                  theme={theme}
-                />
-                <View style={styles.vinylSpindle} />
-              </View>
-            </Animated.View>
-          </View>
-
-          {/* Animated Metallic Turntable Tonearm ("Vinyl Hand") */}
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              {
-                position: 'absolute',
-                top: -8,
-                right: -18,
-                width: 90,
-                height: 156,
-              },
-              armStyle,
-            ]}
-          >
-            <Svg width={90} height={156} viewBox="0 0 90 156">
-              {/* Pivot Base Bearing */}
-              <Circle cx={64} cy={22} r={14} fill="#252830" stroke="rgba(255,255,255,0.28)" strokeWidth={1.5} />
-              <Circle cx={64} cy={22} r={6} fill={theme.accent} />
-              {/* S-Curved Tonearm Wand */}
-              <Path
-                d="M64 26 L62 94 Q60 114 44 128"
-                stroke="#D4D8E0"
-                strokeWidth={4.2}
-                strokeLinecap="round"
-                fill="none"
-              />
-              {/* Cartridge Headshell & Stylus Tip */}
-              <Path
-                d="M46 125 L35 138 L42 144 L53 131 Z"
-                fill="#1C1F26"
-                stroke="rgba(255,255,255,0.38)"
-                strokeWidth={1.2}
-              />
-              <Circle cx={37} cy={141} r={2.2} fill={theme.accent} />
-            </Svg>
-          </Animated.View>
-        </View>
-
-        <Text style={[styles.vinylHint, { color: theme.textMuted }]}>
-          Double-tap for full-bleed art
-        </Text>
-      </View>
-    </GestureDetector>
-  );
-});
-
-const LiveVisualizerStrip = memo(function LiveVisualizerStrip({
-  isPlaying,
-  accent,
-  barNeutral,
-}: {
-  isPlaying: boolean;
-  accent: string;
-  barNeutral: string;
-}) {
-  const [bars, setBars] = useState<number[]>(() => new Array(VIZ_BARS).fill(0.14));
-
-  useEffect(() => {
-    if (!isPlaying) {
-      setBars(new Array(VIZ_BARS).fill(0.12));
-      return;
-    }
-    let active = true;
-    const id = setInterval(async () => {
-      try {
-        const raw = await audioEngine.getVisualizerSamples();
-        if (!active || !raw || raw.length === 0) return;
-        const step = Math.max(1, Math.floor(raw.length / VIZ_BARS));
-        const next: number[] = [];
-        for (let i = 0; i < VIZ_BARS; i++) {
-          const v = Math.abs(raw[i * step] ?? 0);
-          next.push(Math.min(1, Math.max(0.12, Math.pow(v * 2.5, 0.72))));
-        }
-        setBars(next);
-      } catch {
-        // ignore
-      }
-    }, 95);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, [isPlaying]);
-
-  return (
-    <View style={styles.vizRow}>
-      {bars.map((v, i) => (
-        <View
-          key={i}
-          style={[
-            styles.vizBar,
-            {
-              height: Math.max(4, Math.round(v * 26)),
-              backgroundColor: i % 4 === 0 ? accent : barNeutral,
-              opacity: isPlaying ? 0.9 : 0.35,
-            },
-          ]}
-        />
-      ))}
-    </View>
-  );
-});
-
 export default function LokdinPlayerScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
-    theme,
+    theme: baseTheme,
     themeId,
     setThemeId,
     allTracks,
     currentTrack,
     setCurrentTrack,
     queue,
+    setQueue,
+    removeFromQueue,
     playTrackFromList,
     playNext,
     addToQueue,
@@ -510,12 +320,20 @@ export default function LokdinPlayerScreen() {
   } = useLokdinApp();
 
   const { colorMode, setColorMode, glass } = useAppearance();
+  const { playerStyle, updatePlayerStyle } = usePlayerStyle();
+  const theme = useMemo(() => {
+    if (!playerStyle.adaptiveAccent) return baseTheme;
+    const adaptive = getAdaptiveTrackAccent(currentTrack, baseTheme.isLight);
+    return adaptive ? { ...baseTheme, accent: adaptive.accent, accentSecondary: adaptive.accentSecondary } : baseTheme;
+  }, [baseTheme, currentTrack, playerStyle.adaptiveAccent]);
 
   const effectsSheetRef = useRef<BottomSheet>(null);
   const [viewMode, setViewMode] = useState<'player' | 'lyrics' | 'queue'>('player');
-  const [artStyle, setArtStyle] = useState<'dissolve' | 'vinyl'>('dissolve');
-  const [useWaveform, setUseWaveform] = useState(true);
-  const [showVisualizer, setShowVisualizer] = useState(false);
+  const [showPlayerStudio, setShowPlayerStudio] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const zenOpacity = useSharedValue(1);
+  useEffect(() => { zenOpacity.value = withTiming(zenMode ? 0 : 1, { duration: 240 }); }, [zenMode, zenOpacity]);
+  const zenChromeStyle = useAnimatedStyle(() => ({ opacity: zenOpacity.value }));
 
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [showQuickDsp, setShowQuickDsp] = useState(false);
@@ -550,56 +368,97 @@ export default function LokdinPlayerScreen() {
   const [inlineLyrics, setInlineLyrics] = useState<LrcLine[]>([]);
   const [backdropUri, setBackdropUri] = useState<string | null>(currentTrack?.artworkUri ?? null);
   const autoXfTriggeredForRef = useRef<string | null>(null);
+  const isMinimizingRef = useRef(false);
 
+  // Live audio-synced spectrum & bass energy (runs only when needed on Player screen)
+  const needsAudioSync =
+    viewMode === 'player' &&
+    (playerStyle.visualizerMode !== 'off' || playerStyle.bassPulse);
+  const audioFrame = useSyncedAudioLevels(
+    needsAudioSync,
+    playback.isPlaying,
+    playerStyle.visualizerSensitivity
+  );
+
+  // Maximize / Minimize Choreography
   const dismissY = useSharedValue(0);
+  const stageScale = useSharedValue(0.94);
+  const stageOpacity = useSharedValue(0);
 
-  const dismissPlayer = useCallback(() => {
+  useFocusEffect(
+    useCallback(() => {
+      isMinimizingRef.current = false;
+      dismissY.value = 44;
+      stageScale.value = 0.94;
+      stageOpacity.value = 0;
+
+      dismissY.value = withSpring(0, MOTION.sheet);
+      stageScale.value = withSpring(1, MOTION.sheet);
+      stageOpacity.value = withTiming(1, { duration: 220 });
+    }, [dismissY, stageScale, stageOpacity])
+  );
+
+  const minimizePlayer = useCallback(() => {
+    if (isMinimizingRef.current) return;
+    isMinimizingRef.current = true;
     hapticTap();
-    router.push('/');
-  }, [router]);
+    dismissY.value = withTiming(160, { duration: 170, easing: Easing.out(Easing.quad) });
+    stageScale.value = withTiming(0.92, { duration: 170 });
+    stageOpacity.value = withTiming(0, { duration: 150 });
+    setTimeout(() => {
+      router.push('/');
+    }, 155);
+  }, [dismissY, stageScale, stageOpacity, router]);
 
   const dragDismissGesture = useMemo(
     () =>
       Gesture.Pan()
-        .activeOffsetY([12, 12])
+        .activeOffsetY([10, 10])
         .failOffsetX([-20, 20])
         .runOnJS(true)
         .onUpdate((e) => {
-          dismissY.value = Math.max(0, Math.min(220, e.translationY));
+          dismissY.value = Math.max(0, Math.min(280, e.translationY));
         })
         .onEnd((e) => {
-          if (e.translationY > 105 || e.velocityY > 850) {
-            dismissY.value = withTiming(0, { duration: 150 });
-            dismissPlayer();
+          if (e.translationY > 95 || e.velocityY > 750) {
+            minimizePlayer();
           } else {
-            dismissY.value = withSpring(0, { damping: 18, stiffness: 260 });
+            dismissY.value = withSpring(0, MOTION.sheet);
           }
         })
         .onFinalize(() => {
-          dismissY.value = withSpring(0, { damping: 18, stiffness: 260 });
+          if (!isMinimizingRef.current) {
+            dismissY.value = withSpring(0, MOTION.sheet);
+          }
         }),
-    [dismissY, dismissPlayer]
+    [dismissY, minimizePlayer]
   );
 
-  const dismissAnimStyle = useAnimatedStyle(() => {
-    const scale = 1 - Math.min(0.08, dismissY.value / 2400);
+  const stageAnimStyle = useAnimatedStyle(() => {
+    const dragScale = interpolate(dismissY.value, [0, 260], [1, 0.9], Extrapolation.CLAMP);
+    const dragRadius = interpolate(dismissY.value, [0, 24], [0, 32], Extrapolation.CLAMP);
+    const dragOpacity = interpolate(dismissY.value, [0, 260], [1, 0.72], Extrapolation.CLAMP);
     return {
-      transform: [{ translateY: dismissY.value }, { scale }],
-      borderRadius: dismissY.value > 4 ? 28 : 0,
+      opacity: stageOpacity.value * dragOpacity,
+      borderRadius: dragRadius,
+      transform: [
+        { translateY: dismissY.value },
+        { scale: stageScale.value * dragScale },
+      ],
     };
   });
 
-  const doubleTapHeroArt = useMemo(
-    () =>
-      Gesture.Tap()
-        .numberOfTaps(2)
-        .runOnJS(true)
-        .onEnd(() => {
-          hapticMedium();
-          setArtStyle((cur) => (cur === 'dissolve' ? 'vinyl' : 'dissolve'));
-        }),
-    []
-  );
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((c) => (c === msg ? null : c)), 1800);
+  }, []);
+
+  const cycleArtworkStage = useCallback(() => {
+    const idx = STAGE_CYCLE.indexOf(playerStyle.artworkStyle);
+    const next = STAGE_CYCLE[(idx + 1) % STAGE_CYCLE.length];
+    updatePlayerStyle({ artworkStyle: next });
+    flashToast(STAGE_NAMES[next]);
+  }, [playerStyle.artworkStyle, updatePlayerStyle, flashToast]);
 
   useEffect(() => {
     if (currentTrack?.artworkUri) {
@@ -630,11 +489,6 @@ export default function LokdinPlayerScreen() {
       active = false;
     };
   }, [currentTrack?.uri, currentTrack?.artworkUri]);
-
-  const flashToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((c) => (c === msg ? null : c)), 1800);
-  }, []);
 
   const syncState = useCallback(async () => {
     const [pb, info] = await Promise.all([
@@ -734,9 +588,20 @@ export default function LokdinPlayerScreen() {
     return playlists.find((p) => p.id === 'pl_favorites')?.trackIds.includes(currentTrack.id) ?? false;
   }, [playlists, currentTrack]);
 
-    useEffect(() => { audioEngine.setFavoriteState?.(isFav); }, [isFav, currentTrack?.id]);
-  useEffect(() => { audioEngine.setShuffleEnabled?.(shuffleOn); }, [shuffleOn]);
-  useEffect(() => { const id = setInterval(async () => { const uri = await audioEngine.consumeFavoriteToggle?.(); if (uri && currentTrack) toggleFavorite(currentTrack.id); }, 600); return () => clearInterval(id); }, [currentTrack, toggleFavorite]);
+  // Sync Favorite & Shuffle with Android Notification
+  useEffect(() => {
+    audioEngine.setFavoriteState?.(isFav);
+  }, [isFav, currentTrack?.id]);
+  useEffect(() => {
+    audioEngine.setShuffleEnabled?.(shuffleOn);
+  }, [shuffleOn]);
+  useEffect(() => {
+    const id = setInterval(async () => {
+      const uri = await audioEngine.consumeFavoriteToggle?.();
+      if (uri && currentTrack) toggleFavorite(currentTrack.id);
+    }, 600);
+    return () => clearInterval(id);
+  }, [currentTrack, toggleFavorite]);
 
   const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
   const progressRatio = activeDurationMs > 0 ? playback.positionMs / activeDurationMs : 0;
@@ -760,6 +625,16 @@ export default function LokdinPlayerScreen() {
     const slice = src.slice(start, start + 14);
     return slice.length > 0 ? slice : src.slice(0, 14);
   }, [queue, allTracks, currentTrack]);
+
+  const moveQueueItem = useCallback((fromIdx: number, delta: number) => {
+    const src = queue.length > 0 ? [...queue] : [...allTracks];
+    const toIdx = fromIdx + delta;
+    if (fromIdx < 0 || toIdx < 0 || toIdx >= src.length) return;
+    hapticSnap();
+    const [item] = src.splice(fromIdx, 1);
+    src.splice(toIdx, 0, item);
+    setQueue(src);
+  }, [queue, allTracks, setQueue]);
 
   const handleTogglePlay = useCallback(async () => {
     hapticMedium();
@@ -887,62 +762,84 @@ export default function LokdinPlayerScreen() {
 
   const bottomPad = Math.max(18, insets.bottom + 10);
 
-  // Theme-derived contrast tokens for the Player
   const isLight = theme.isLight;
   const subtleTrack = isLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.22)';
   const subtlePillBg = isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.10)';
   const activeCapsuleBg = isLight ? theme.text : 'rgba(255,255,255,0.88)';
   const activeCapsuleIcon = isLight ? theme.bg : '#111111';
   const accentBtnText = isLight ? '#FFFFFF' : '#090B0E';
+
   const dissolveOverlay: [string, string, string] = isLight
     ? [`${theme.bg}33`, `${theme.bg}CC`, `${theme.bg}FA`]
+    : playerStyle.backdropStyle === 'vignette'
+    ? ['rgba(0,0,0,0.58)', `${theme.bg}DC`, theme.bg]
     : ['rgba(10,12,11,0.34)', `${theme.bg}C4`, `${theme.bg}F5`];
+
   const heroBottomOverlay: [string, string, string] = isLight
     ? ['transparent', `${theme.bg}BF`, theme.bg]
     : ['transparent', `${theme.bg}BA`, theme.bg];
-  const handleBarColor =
-    viewMode === 'player' && artStyle === 'dissolve'
-      ? 'rgba(255,255,255,0.58)'
-      : isLight
-      ? 'rgba(0,0,0,0.26)'
-      : 'rgba(255,255,255,0.42)';
-  const playingFromColor =
-    viewMode === 'player' && artStyle === 'dissolve' ? '#FFFFFF' : theme.textMuted;
+
+  const isFullBleed = viewMode === 'player' && playerStyle.artworkStyle === 'dissolve';
+  const handleBarColor = isFullBleed
+    ? 'rgba(255,255,255,0.58)'
+    : isLight
+    ? 'rgba(0,0,0,0.26)'
+    : 'rgba(255,255,255,0.42)';
+  const playingFromColor = isFullBleed ? '#FFFFFF' : theme.textMuted;
+
+  const showLinearVisualizer =
+    viewMode === 'player' &&
+    playerStyle.visualizerMode !== 'off' &&
+    playerStyle.visualizerMode !== 'ring';
 
   return (
-    <Animated.View style={[styles.root, { backgroundColor: theme.bg }, dismissAnimStyle]}>
-      {/* THEME-AWARE BLURRED ARTWORK BACKDROP */}
-      {backdropUri ? (
+    <Animated.View style={[styles.root, { backgroundColor: theme.bg }, stageAnimStyle]}>
+      {/* CUSTOMIZABLE BACKDROP (Blur / Vignette / Aura / Minimal) */}
+      {playerStyle.backdropStyle === 'aura' ? (
+        <LinearGradient
+          colors={[`${theme.accent}44`, `${theme.accentSecondary}22`, theme.bg]}
+          locations={[0, 0.45, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : playerStyle.backdropStyle !== 'minimal' && backdropUri ? (
         <Image
           source={{ uri: backdropUri }}
           style={[StyleSheet.absoluteFill, { opacity: isLight ? 0.42 : 0.85 }]}
           contentFit="cover"
-          blurRadius={55}
+          blurRadius={playerStyle.backdropStyle === 'vignette' ? 38 : 60}
           transition={380}
         />
       ) : (
         <LinearGradient
-          colors={[`${theme.accent}38`, theme.bg, theme.bg]}
+          colors={[`${theme.accent}20`, theme.bg, theme.bg]}
           style={StyleSheet.absoluteFill}
         />
       )}
-      {glass.enabled && Platform.OS !== 'android' && (
+
+      {playerStyle.backdropStyle !== 'minimal' && glass.enabled && Platform.OS !== 'android' && (
         <BlurView
           intensity={isLight ? 45 : 60}
           tint={isLight ? 'light' : 'dark'}
           style={StyleSheet.absoluteFill}
         />
       )}
-      <LinearGradient
-        pointerEvents="none"
-        colors={dissolveOverlay}
-        locations={[0, 0.48, 1]}
-        style={StyleSheet.absoluteFill}
-      />
 
-      {/* MODE 1 (DISSOLVE): FULL-BLEED ARTWORK AT TOP */}
-      {viewMode === 'player' && artStyle === 'dissolve' && (
-        <View style={[styles.heroArtworkWrap, { height: HERO_ART_H + insets.top }]}>
+      {playerStyle.backdropStyle !== 'minimal' && (
+        <LinearGradient
+          pointerEvents="none"
+          colors={dissolveOverlay}
+          locations={[0, 0.48, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+      )}
+
+      {/* FULL-BLEED ARTWORK AT TOP WHEN IN DISSOLVE STAGE */}
+      {isFullBleed && (
+        <Animated.View
+          entering={FadeIn.duration(240)}
+          exiting={FadeOut.duration(160)}
+          style={[styles.heroArtworkWrap, { height: HERO_ART_H + insets.top }]}
+        >
           {backdropUri ? (
             <Image
               source={{ uri: backdropUri }}
@@ -969,7 +866,7 @@ export default function LokdinPlayerScreen() {
             locations={[0, 0.65, 1]}
             style={styles.heroBottomFade}
           />
-        </View>
+        </Animated.View>
       )}
 
       {/* FOREGROUND CONTENT */}
@@ -979,8 +876,9 @@ export default function LokdinPlayerScreen() {
           { paddingTop: insets.top + 8, paddingBottom: bottomPad },
         ]}
       >
+        {/* DRAG-TO-MINIMIZE HANDLE */}
         <GestureDetector gesture={dragDismissGesture}>
-          <Pressable onPress={dismissPlayer} style={styles.handleHit}>
+          <Pressable onPress={minimizePlayer} style={styles.handleHit}>
             <View style={[styles.dragHandle, { backgroundColor: handleBarColor }]} />
             {viewMode === 'player' && (
               <Text style={[styles.playingFromText, { color: playingFromColor }]}>
@@ -991,7 +889,7 @@ export default function LokdinPlayerScreen() {
         </GestureDetector>
 
         {viewMode !== 'player' && (
-          <View style={styles.compactHeader}>
+          <Animated.View entering={FadeIn.duration(180)} style={styles.compactHeader}>
             <TrackArtwork
               uri={currentTrack?.uri}
               artworkUri={currentTrack?.artworkUri}
@@ -1010,7 +908,8 @@ export default function LokdinPlayerScreen() {
                 {currentTrack?.artist ?? 'Library'}
               </Text>
             </View>
-            <Pressable
+            <SpringPressable
+              scaleTo={0.86}
               onPress={() => {
                 if (!currentTrack) return;
                 hapticMedium();
@@ -1024,8 +923,9 @@ export default function LokdinPlayerScreen() {
                 fill={isFav ? theme.accent : 'transparent'}
                 strokeWidth={1.9}
               />
-            </Pressable>
-            <Pressable
+            </SpringPressable>
+            <SpringPressable
+              scaleTo={0.86}
               onPress={() => {
                 hapticTap();
                 if (viewMode === 'lyrics') router.push('/lyrics');
@@ -1038,38 +938,44 @@ export default function LokdinPlayerScreen() {
               ) : (
                 <MoreHorizontal size={22} color={theme.text} strokeWidth={2.2} />
               )}
-            </Pressable>
-          </View>
+            </SpringPressable>
+          </Animated.View>
         )}
 
         {toast && <Text style={[styles.toastText, { color: theme.accent }]}>{toast}</Text>}
 
         {viewMode === 'player' && (
           <View style={{ flex: 1, justifyContent: 'flex-end', gap: 10 }}>
-            {artStyle === 'vinyl' ? (
-              <SpinningVinylStage
-                isPlaying={playback.isPlaying}
-                uri={currentTrack?.uri}
-                artworkUri={currentTrack?.artworkUri}
-                theme={theme}
-                onDoubleTap={() => setArtStyle('dissolve')}
-              />
-            ) : (
-              <GestureDetector gesture={doubleTapHeroArt}>
-                <View style={styles.heroTapZone} />
-              </GestureDetector>
-            )}
+            {/* 5 CUSTOMIZABLE ARTWORK STAGES */}
+            <PlayerArtworkStage
+              styleSettings={playerStyle}
+              audioFrame={audioFrame}
+              isPlaying={playback.isPlaying}
+              uri={currentTrack?.uri}
+              artworkUri={currentTrack?.artworkUri}
+              resolvedBackdropUri={backdropUri}
+              theme={theme}
+              onDoubleTap={cycleArtworkStage}
+              onSingleTap={() => setZenMode((z) => !z)}
+              onSwipeNext={handleSkipNext}
+              onSwipePrev={handleSkipPrev}
+            />
 
-            {showVisualizer && (
-              <LiveVisualizerStrip
-                isPlaying={playback.isPlaying}
+            {/* LIVE AUDIO-SYNCED VISUALIZER STRIP (Bars / Mirror / Wave / Dots) */}
+            {showLinearVisualizer && (
+              <SyncedVisualizer
+                mode={playerStyle.visualizerMode}
+                colorMode={playerStyle.visualizerColorMode}
+                frame={audioFrame}
                 accent={theme.accent}
-                barNeutral={theme.textMuted}
+                accentSecondary={theme.accentSecondary}
+                neutralColor={theme.textMuted}
+                height={36}
               />
             )}
 
-            {/* Track Title + Waveform Toggle + Star + ⋯ */}
-            <View style={styles.titleRow}>
+            {/* Track Title + Studio Customize + Star + ⋯ */}
+            <Animated.View pointerEvents={zenMode ? 'none' : 'auto'} style={[styles.titleRow, zenChromeStyle]}>
               <View style={{ flex: 1, paddingRight: 8 }}>
                 <Text
                   style={[styles.songTitle, { color: theme.text, fontFamily: theme.fontFamily }]}
@@ -1082,21 +988,19 @@ export default function LokdinPlayerScreen() {
                 </Text>
               </View>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.86}
                 onPress={() => {
-                  hapticSnap();
-                  setUseWaveform((w) => !w);
+                  hapticTap();
+                  setShowPlayerStudio(true);
                 }}
                 style={styles.headerIconBtn}
               >
-                <AudioWaveform
-                  size={20}
-                  color={useWaveform ? theme.accent : theme.textMuted}
-                  strokeWidth={2}
-                />
-              </Pressable>
+                <Wand2 size={19} color={theme.accent} strokeWidth={2} />
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.86}
                 onPress={() => {
                   if (!currentTrack) return;
                   hapticMedium();
@@ -1111,9 +1015,10 @@ export default function LokdinPlayerScreen() {
                   fill={isFav ? theme.accent : 'transparent'}
                   strokeWidth={1.9}
                 />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.86}
                 onPress={() => {
                   hapticTap();
                   setShowContextMenu(true);
@@ -1121,12 +1026,13 @@ export default function LokdinPlayerScreen() {
                 style={styles.headerIconBtn}
               >
                 <MoreHorizontal size={22} color={theme.text} strokeWidth={2.2} />
-              </Pressable>
-            </View>
+              </SpringPressable>
+            </Animated.View>
 
-            {/* Live Signal-Chain Pill + Vinyl Toggle */}
+            {/* Signal-Chain Pill + Quick Stage Cycle */}
             <View style={styles.signalRow}>
-              <Pressable
+              <SpringPressable
+                scaleTo={0.95}
                 onPress={() => {
                   hapticTap();
                   setShowQuickDsp(true);
@@ -1146,84 +1052,50 @@ export default function LokdinPlayerScreen() {
                   {signalChainLabel}
                 </Text>
                 <ChevronRight size={13} color={theme.textMuted} />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.88}
                 onPress={() => {
                   hapticSnap();
-                  setArtStyle((s) => (s === 'dissolve' ? 'vinyl' : 'dissolve'));
+                  cycleArtworkStage();
                 }}
                 style={[
                   styles.vinylMiniToggle,
                   {
                     backgroundColor: subtlePillBg,
-                    borderColor: artStyle === 'vinyl' ? theme.accent : theme.border,
+                    borderColor:
+                      playerStyle.artworkStyle !== 'dissolve' ? theme.accent : theme.border,
                   },
                 ]}
               >
                 <Disc3
                   size={14}
-                  color={artStyle === 'vinyl' ? theme.accent : theme.textMuted}
+                  color={
+                    playerStyle.artworkStyle !== 'dissolve' ? theme.accent : theme.textMuted
+                  }
                 />
-              </Pressable>
+              </SpringPressable>
             </View>
           </View>
         )}
 
         {viewMode === 'lyrics' && (
-          <View style={styles.lyricsWrap}>
-            {inlineLyrics.length === 0 ? (
-              <View style={styles.emptyLyrics}>
-                <Text style={[styles.emptyLyricsText, { color: theme.textMuted }]}>
-                  No offline lyrics saved for this track.
-                </Text>
-                <Pressable
-                  onPress={() => router.push('/lyrics')}
-                  style={[styles.findLyricsPill, { backgroundColor: activeCapsuleBg }]}
-                >
-                  <Text style={{ color: activeCapsuleIcon, fontWeight: '800', fontSize: 13 }}>
-                    Find Synced Lyrics
-                  </Text>
-                </Pressable>
-              </View>
-            ) : (
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ gap: 20, paddingVertical: 18 }}
-              >
-                {inlineLyrics.map((line, idx) => {
-                  const active = idx === activeLyricIdx;
-                  const past = activeLyricIdx >= 0 && idx < activeLyricIdx;
-                  return (
-                    <Pressable
-                      key={`${line.timeMs}-${idx}`}
-                      onPress={() => {
-                        hapticSnap();
-                        if (line.timeMs >= 0) audioEngine.seekTo(line.timeMs);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.lyricText,
-                          { color: active ? theme.text : theme.textMuted },
-                          active && styles.lyricTextActive,
-                          past && { opacity: 0.4 },
-                        ]}
-                      >
-                        {line.text}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            )}
-          </View>
+          <FocusLyricsView
+            lines={inlineLyrics}
+            activeIndex={activeLyricIdx}
+            lyricsGlow={playerStyle.lyricsGlow}
+            track={currentTrack}
+            onSeekTo={(ms) => audioEngine.seekTo(ms)}
+            onFindLyrics={() => router.push('/lyrics')}
+          />
         )}
 
         {viewMode === 'queue' && (
-          <View style={styles.queueWrap}>
+          <Animated.View entering={FadeIn.duration(200)} style={styles.queueWrap}>
             <View style={styles.capsuleRow}>
-              <Pressable
+              <SpringPressable
+                scaleTo={0.92}
                 onPress={() => {
                   hapticSnap();
                   setShuffleOn((s) => !s);
@@ -1238,9 +1110,10 @@ export default function LokdinPlayerScreen() {
                   color={shuffleOn ? activeCapsuleIcon : theme.text}
                   strokeWidth={2.2}
                 />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.92}
                 onPress={() => {
                   hapticSnap();
                   const next = ((repeatMode + 1) % 3) as 0 | 1 | 2;
@@ -1260,9 +1133,10 @@ export default function LokdinPlayerScreen() {
                     strokeWidth={2.2}
                   />
                 )}
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.92}
                 onPress={() => {
                   hapticSnap();
                   setAutoplayOn((a) => !a);
@@ -1277,9 +1151,10 @@ export default function LokdinPlayerScreen() {
                   color={autoplayOn ? activeCapsuleIcon : theme.text}
                   strokeWidth={2.2}
                 />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.92}
                 onPress={() => {
                   hapticSnap();
                   const nextSec = crossfadeSec > 0 ? 0 : 4;
@@ -1295,7 +1170,7 @@ export default function LokdinPlayerScreen() {
                   color={crossfadeSec > 0 ? activeCapsuleIcon : theme.text}
                   strokeWidth={2.2}
                 />
-              </Pressable>
+              </SpringPressable>
             </View>
 
             <View style={styles.queueHeaderRow}>
@@ -1303,7 +1178,8 @@ export default function LokdinPlayerScreen() {
                 <Text style={[styles.queueHeading, { color: theme.text }]}>Continue Playing</Text>
                 <Text style={[styles.queueSubHeading, { color: theme.textMuted }]}>Up Next</Text>
               </View>
-              <Pressable
+              <SpringPressable
+                scaleTo={0.94}
                 onPress={() => {
                   hapticTap();
                   effectsSheetRef.current?.snapToIndex(0);
@@ -1312,7 +1188,7 @@ export default function LokdinPlayerScreen() {
               >
                 <Sparkles size={15} color={theme.text} />
                 <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>Effects</Text>
-              </Pressable>
+              </SpringPressable>
             </View>
 
             <ScrollView
@@ -1323,21 +1199,36 @@ export default function LokdinPlayerScreen() {
                 const src = queue.length > 0 ? queue : allTracks;
                 const idx = src.findIndex((t) => t.id === item.id);
                 return (
-                  <Pressable
-                    key={item.id}
+                  <SwipeableTrackRow
+                    key={`${item.id}-${idx}`}
+                    leftMode="remove"
+                    onSwipeLeft={() => {
+                      if (idx >= 0) {
+                        removeFromQueue(idx);
+                        flashToast("Removed from queue");
+                      }
+                    }}
+                  >
+                  <SpringPressable
+                    scaleTo={0.98}
                     onPress={() => {
                       hapticTap();
                       playTrackFromList(item, src, Math.max(0, idx));
                     }}
                     style={styles.queueRow}
                   >
-                    <TrackArtwork
-                      uri={item.uri}
-                      artworkUri={item.artworkUri}
-                      size={46}
-                      borderRadius={8}
-                      theme={theme}
-                    />
+                    <View style={{ position: 'relative' }}>
+                      <TrackArtwork
+                        uri={item.uri}
+                        artworkUri={item.artworkUri}
+                        size={46}
+                        borderRadius={8}
+                        theme={theme}
+                      />
+                      {currentTrack?.id === item.id && (
+                        <PlayingEqBadge active={playback.isPlaying} color={theme.accent} borderRadius={8} />
+                      )}
+                    </View>
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.queueTrackTitle, { color: theme.text }]} numberOfLines={1}>
                         {item.title}
@@ -1349,17 +1240,25 @@ export default function LokdinPlayerScreen() {
                         {item.artist}
                       </Text>
                     </View>
-                    <Equal size={18} color={theme.textMuted} />
-                  </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                      <Pressable onPress={(e) => { e.stopPropagation(); moveQueueItem(idx, -1); }} style={{ padding: 6 }}>
+                        <ChevronUp size={16} color={theme.textMuted} />
+                      </Pressable>
+                      <Pressable onPress={(e) => { e.stopPropagation(); moveQueueItem(idx, 1); }} style={{ padding: 6 }}>
+                        <ChevronDown size={16} color={theme.textMuted} />
+                      </Pressable>
+                    </View>
+                  </SpringPressable>
+                  </SwipeableTrackRow>
                 );
               })}
             </ScrollView>
-          </View>
+          </Animated.View>
         )}
 
         {/* BOTTOM CONTROLS */}
         {viewMode !== 'lyrics' && (
-          <View style={styles.controlsBlock}>
+          <Animated.View pointerEvents={zenMode ? 'none' : 'auto'} style={[styles.controlsBlock, zenChromeStyle]}>
             <Pressable
               onPress={() => {
                 hapticTap();
@@ -1374,7 +1273,7 @@ export default function LokdinPlayerScreen() {
             </Pressable>
 
             <View style={{ gap: 4 }}>
-              {useWaveform && viewMode === 'player' ? (
+              {playerStyle.scrubberStyle === 'waveform' && viewMode === 'player' ? (
                 <WaveformScrubber
                   trackKey={currentTrack?.id ?? 'lokdin_default'}
                   ratio={progressRatio}
@@ -1385,7 +1284,7 @@ export default function LokdinPlayerScreen() {
               ) : (
                 <MinimalThickBar
                   ratio={progressRatio}
-                  height={6}
+                  height={playerStyle.scrubberStyle === 'minimal' ? 3 : 6}
                   fillColor={theme.accent}
                   trackColor={subtleTrack}
                   onCommitRatio={handleSeekRatio}
@@ -1402,21 +1301,21 @@ export default function LokdinPlayerScreen() {
             </View>
 
             <View style={styles.transportRow}>
-              <Pressable onPress={handleSkipPrev} style={styles.transportBtn}>
+              <SpringPressable scaleTo={0.84} onPress={handleSkipPrev} style={styles.transportBtn}>
                 <Rewind size={34} color={theme.text} fill={theme.text} />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable onPress={handleTogglePlay} style={styles.transportBtn}>
+              <SpringPressable scaleTo={0.86} onPress={handleTogglePlay} style={styles.transportBtn}>
                 {playback.isPlaying ? (
                   <Pause size={42} color={theme.text} fill={theme.text} />
                 ) : (
                   <Play size={42} color={theme.text} fill={theme.text} style={{ marginLeft: 4 }} />
                 )}
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable onPress={handleSkipNext} style={styles.transportBtn}>
+              <SpringPressable scaleTo={0.84} onPress={handleSkipNext} style={styles.transportBtn}>
                 <FastForward size={34} color={theme.text} fill={theme.text} />
-              </Pressable>
+              </SpringPressable>
             </View>
 
             <View style={styles.volumeRow}>
@@ -1435,7 +1334,8 @@ export default function LokdinPlayerScreen() {
             </View>
 
             <View style={styles.footerIconsRow}>
-              <Pressable
+              <SpringPressable
+                scaleTo={0.88}
                 onPress={() => {
                   hapticTap();
                   setViewMode('lyrics');
@@ -1443,9 +1343,10 @@ export default function LokdinPlayerScreen() {
                 style={styles.footerIconBtn}
               >
                 <MessageSquareQuote size={21} color={theme.textMuted} strokeWidth={1.9} />
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.94}
                 onPress={() => {
                   hapticTap();
                   setShowAudioInfoModal(true);
@@ -1456,9 +1357,10 @@ export default function LokdinPlayerScreen() {
                 <Text style={[styles.outputDeviceName, { color: theme.textMuted }]} numberOfLines={1}>
                   {audioInfo?.deviceName ?? 'Phone Speaker'}
                 </Text>
-              </Pressable>
+              </SpringPressable>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.88}
                 onPress={() => {
                   hapticTap();
                   setViewMode(viewMode === 'queue' ? 'player' : 'queue');
@@ -1473,14 +1375,15 @@ export default function LokdinPlayerScreen() {
                   color={viewMode === 'queue' ? activeCapsuleIcon : theme.textMuted}
                   strokeWidth={2}
                 />
-              </Pressable>
+              </SpringPressable>
             </View>
-          </View>
+          </Animated.View>
         )}
 
         {viewMode === 'lyrics' && (
           <View style={styles.footerIconsRow}>
-            <Pressable
+            <SpringPressable
+              scaleTo={0.88}
               onPress={() => {
                 hapticTap();
                 setViewMode('player');
@@ -1488,17 +1391,18 @@ export default function LokdinPlayerScreen() {
               style={[styles.footerIconBtn, { backgroundColor: activeCapsuleBg }]}
             >
               <MessageSquareQuote size={21} color={activeCapsuleIcon} strokeWidth={2} />
-            </Pressable>
+            </SpringPressable>
 
-            <Pressable onPress={handleTogglePlay} style={styles.footerIconBtn}>
+            <SpringPressable scaleTo={0.86} onPress={handleTogglePlay} style={styles.footerIconBtn}>
               {playback.isPlaying ? (
                 <Pause size={24} color={theme.text} fill={theme.text} />
               ) : (
                 <Play size={24} color={theme.text} fill={theme.text} />
               )}
-            </Pressable>
+            </SpringPressable>
 
-            <Pressable
+            <SpringPressable
+              scaleTo={0.88}
               onPress={() => {
                 hapticTap();
                 setViewMode('queue');
@@ -1506,10 +1410,16 @@ export default function LokdinPlayerScreen() {
               style={styles.footerIconBtn}
             >
               <ListMusic size={21} color={theme.textMuted} strokeWidth={1.9} />
-            </Pressable>
+            </SpringPressable>
           </View>
         )}
       </View>
+
+      {/* LIVE PLAYER STUDIO CUSTOMIZER */}
+      <PlayerStyleSheetModal
+        visible={showPlayerStudio}
+        onClose={() => setShowPlayerStudio(false)}
+      />
 
       {/* QUICK DSP LIQUID GLASS POPOVER */}
       <Modal
@@ -1528,7 +1438,8 @@ export default function LokdinPlayerScreen() {
                     Quick Audio Engine
                   </Text>
                 </View>
-                <Pressable
+                <SpringPressable
+                  scaleTo={0.92}
                   onPress={toggleDspBypass}
                   style={[
                     styles.bypassPill,
@@ -1548,7 +1459,7 @@ export default function LokdinPlayerScreen() {
                   >
                     {dspBypass ? 'BYPASSED' : 'DSP ON'}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               </View>
 
               <Text style={[styles.quickDspSub, { color: theme.textMuted }]}>
@@ -1564,8 +1475,9 @@ export default function LokdinPlayerScreen() {
                     { label: 'Crossfeed', active: crossfeedOn, Icon: Headphones, fn: toggleCrossfeed },
                   ] as const
                 ).map(({ label, active, Icon, fn }) => (
-                  <Pressable
+                  <SpringPressable
                     key={label}
+                    scaleTo={0.95}
                     onPress={fn}
                     style={[
                       styles.dspToggleTile,
@@ -1585,11 +1497,12 @@ export default function LokdinPlayerScreen() {
                     >
                       {label}
                     </Text>
-                  </Pressable>
+                  </SpringPressable>
                 ))}
               </View>
 
-              <Pressable
+              <SpringPressable
+                scaleTo={0.97}
                 onPress={() => {
                   hapticTap();
                   setShowQuickDsp(false);
@@ -1601,13 +1514,12 @@ export default function LokdinPlayerScreen() {
                 <Text style={{ color: accentBtnText, fontWeight: '900', fontSize: 13 }}>
                   Open Full Studio Equalizer
                 </Text>
-              </Pressable>
+              </SpringPressable>
             </LiquidGlassSurface>
           </Pressable>
         </Pressable>
       </Modal>
 
-      {/* FLOATING RIGHT-ALIGNED GLASS CONTEXT MENU */}
       <BitChordContextMenu
         visible={showContextMenu}
         onClose={() => setShowContextMenu(false)}
@@ -1621,6 +1533,12 @@ export default function LokdinPlayerScreen() {
         ]}
         items={[
           {
+            label: 'Player Studio',
+            sublabel: `${STAGE_NAMES[playerStyle.artworkStyle]} · ${playerStyle.visualizerMode.toUpperCase()}`,
+            Icon: Wand2,
+            onPress: () => setShowPlayerStudio(true),
+          },
+          {
             label: 'Equalizer & DSP',
             Icon: SlidersHorizontal,
             onPress: () => router.push('/dsp'),
@@ -1631,14 +1549,9 @@ export default function LokdinPlayerScreen() {
             onPress: () => effectsSheetRef.current?.snapToIndex(0),
           },
           {
-            label: showVisualizer ? 'Hide Live Spectrum' : 'Show Live Spectrum',
-            Icon: AudioWaveform,
-            onPress: () => setShowVisualizer((v) => !v),
-          },
-          {
-            label: artStyle === 'vinyl' ? 'Full-Bleed Artwork' : 'Spinning Vinyl Mode',
+            label: 'Cycle Artwork Stage',
             Icon: Disc3,
-            onPress: () => setArtStyle((s) => (s === 'vinyl' ? 'dissolve' : 'vinyl')),
+            onPress: cycleArtworkStage,
           },
           {
             label: 'Play next',
@@ -1701,7 +1614,6 @@ export default function LokdinPlayerScreen() {
         onToast={flashToast}
       />
 
-      {/* Audio Info Modal */}
       <Modal
         visible={showAudioInfoModal}
         transparent
@@ -1740,11 +1652,10 @@ export default function LokdinPlayerScreen() {
         </Pressable>
       </Modal>
 
-      {/* Theme & Dark/Light Picker Modal */}
       <Modal
         visible={showThemesModal}
         transparent
-        animationType="slide"
+        animationType="fade"
         onRequestClose={() => setShowThemesModal(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setShowThemesModal(false)}>
@@ -1794,8 +1705,9 @@ export default function LokdinPlayerScreen() {
                   const preview = getLokdinTheme(id, colorMode);
                   const active = id === themeId;
                   return (
-                    <Pressable
+                    <SpringPressable
                       key={id}
+                      scaleTo={0.94}
                       onPress={() => {
                         hapticSnap();
                         setThemeId(id);
@@ -1820,7 +1732,7 @@ export default function LokdinPlayerScreen() {
                       >
                         {preview.name}
                       </Text>
-                    </Pressable>
+                    </SpringPressable>
                   );
                 })}
               </View>
@@ -1852,46 +1764,11 @@ const styles = StyleSheet.create({
   handleHit: { alignItems: 'center', gap: 8, paddingBottom: 8 },
   dragHandle: { width: 38, height: 4.5, borderRadius: 3 },
   playingFromText: { fontSize: 12, fontWeight: '600' },
-  heroTapZone: { flex: 1, minHeight: 160 },
-  vinylStageCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  vinylGlowRing: { padding: 8, borderRadius: 999, borderWidth: 1 },
-  vinylDiscWrap: {
-    width: VINYL_SIZE,
-    height: VINYL_SIZE,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  vinylLabelCenter: {
-    position: 'absolute',
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.2)',
-  },
-  vinylSpindle: {
-    position: 'absolute',
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: '#0A0B0A',
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.45)',
-  },
-  vinylHint: { fontSize: 11, fontWeight: '600' },
   compactHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
   compactTitle: { fontSize: 15, fontWeight: '700' },
   compactArtist: { fontSize: 13, marginTop: 1 },
   headerIconBtn: { width: 34, height: 36, alignItems: 'center', justifyContent: 'center' },
   toastText: { fontSize: 12, fontWeight: '800', textAlign: 'center', marginBottom: 4 },
-  vizRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    height: 28,
-    gap: 3,
-  },
-  vizBar: { flex: 1, borderRadius: 4 },
   titleRow: { flexDirection: 'row', alignItems: 'center' },
   songTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   songArtist: { fontSize: 15.5, fontWeight: '500', marginTop: 2 },

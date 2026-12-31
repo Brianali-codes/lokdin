@@ -1,10 +1,17 @@
 // src/components/BitChordContextMenu.tsx
 import type { LucideIcon } from 'lucide-react-native';
-import React, { memo } from 'react';
+import React, { memo, useEffect } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+    useAnimatedStyle,
+    useSharedValue,
+    withSpring,
+    withTiming,
+} from 'react-native-reanimated';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticTap } from '../utils/haptics';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
+import { MOTION, SpringPressable } from './MotionPrimitives';
 
 export interface ContextMenuTopAction {
   label: string;
@@ -36,32 +43,63 @@ export const BitChordContextMenu = memo(function BitChordContextMenu({
 }: BitChordContextMenuProps) {
   const { theme } = useLokdinApp();
   const dividerColor = theme.isLight
-    ? 'rgba(0,0,0,0.10)'
-    : 'rgba(255,255,255,0.14)';
+    ? 'rgba(0,0,0,0.09)'
+    : 'rgba(255,255,255,0.12)';
   const pressTint = theme.isLight
-    ? 'rgba(0,0,0,0.06)'
-    : 'rgba(255,255,255,0.08)';
+    ? 'rgba(0,0,0,0.05)'
+    : 'rgba(255,255,255,0.07)';
+
+  const backdropOpacity = useSharedValue(0);
+  const popScale = useSharedValue(0.88);
+  const popTranslateY = useSharedValue(22);
+
+  useEffect(() => {
+    if (visible) {
+      backdropOpacity.value = 0;
+      popScale.value = 0.88;
+      popTranslateY.value = 22;
+
+      backdropOpacity.value = withTiming(1, { duration: 180 });
+      popScale.value = withSpring(1, MOTION.sheet);
+      popTranslateY.value = withSpring(0, MOTION.sheet);
+    }
+  }, [visible, backdropOpacity, popScale, popTranslateY]);
+
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  const popoverStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+    transform: [
+      { translateY: popTranslateY.value },
+      { scale: popScale.value },
+    ],
+  }));
 
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType="none"
       onRequestClose={onClose}
     >
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable onPress={(e) => e.stopPropagation()} style={styles.popoverWrap}>
+      <Animated.View style={[styles.backdrop, backdropStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+
+        <Animated.View style={[styles.popoverWrap, popoverStyle]}>
           <LiquidGlassSurface
-            radius={26}
-            intensity={82}
+            radius={28}
+            intensity={84}
             contentStyle={styles.popoverInner}
           >
             {topActions.length > 0 && (
               <>
                 <View style={styles.topActionsRow}>
                   {topActions.map((act) => (
-                    <Pressable
+                    <SpringPressable
                       key={act.label}
+                      scaleTo={0.9}
                       onPress={() => {
                         hapticTap();
                         act.onPress();
@@ -78,7 +116,7 @@ export const BitChordContextMenu = memo(function BitChordContextMenu({
                       <Text style={[styles.topActionLabel, { color: theme.text }]}>
                         {act.label}
                       </Text>
-                    </Pressable>
+                    </SpringPressable>
                   ))}
                 </View>
                 <View style={[styles.divider, { backgroundColor: dividerColor }]} />
@@ -101,7 +139,7 @@ export const BitChordContextMenu = memo(function BitChordContextMenu({
                     pressed && { backgroundColor: pressTint },
                   ]}
                 >
-                  <item.Icon size={20} color={theme.text} strokeWidth={1.8} />
+                  <item.Icon size={19} color={theme.text} strokeWidth={1.85} />
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.menuLabel, { color: theme.text }]}>
                       {item.label}
@@ -119,8 +157,8 @@ export const BitChordContextMenu = memo(function BitChordContextMenu({
               </React.Fragment>
             ))}
           </LiquidGlassSurface>
-        </Pressable>
-      </Pressable>
+        </Animated.View>
+      </Animated.View>
     </Modal>
   );
 });
@@ -128,14 +166,14 @@ export const BitChordContextMenu = memo(function BitChordContextMenu({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.44)',
+    backgroundColor: 'rgba(0,0,0,0.46)',
     justifyContent: 'flex-end',
     alignItems: 'flex-end',
     paddingRight: 18,
     paddingBottom: 30,
   },
   popoverWrap: {
-    width: 268,
+    width: 272,
   },
   popoverInner: {
     paddingVertical: 8,
@@ -166,11 +204,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 14,
     paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingVertical: 12.5,
   },
   menuLabel: {
     fontSize: 14.5,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   menuSublabel: {
     fontSize: 12,

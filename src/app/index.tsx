@@ -3,6 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import {
+  BarChart3,
   ChevronRight,
   Download,
   Info,
@@ -15,7 +16,7 @@ import {
   SlidersHorizontal,
   Star,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
   Pressable,
@@ -24,13 +25,28 @@ import {
   Text,
   View,
 } from 'react-native';
+import Animated, {
+  Extrapolation,
+  interpolate,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { audioEngine } from '../audio/engine';
 import type { ScannedTrack } from '../audio/engineContract';
 import { splitMultiValueTag } from '../audio/libraryUtils';
 import { MOCK_TRACKS } from '../audio/mockLibrary';
 import { BitChordContextMenu } from '../components/BitChordContextMenu';
+import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { ListeningInsightsModal } from '../components/ListeningInsightsModal';
 import { LokdinLogoPlaceholder } from '../components/LokdinLogoPlaceholder';
+import { MOTION, SpringPressable } from '../components/MotionPrimitives';
 import { ONBOARDING_FLAG_FILE, OnboardingModal } from '../components/OnboardingModal';
+import { PlayingEqBadge } from '../components/PlayingEqBadge';
+import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
@@ -41,8 +57,8 @@ import {
 } from '../utils/updateChecker';
 
 const SCREEN_W = Dimensions.get('window').width;
-const HERO_CARD_W = Math.min(238, Math.round(SCREEN_W * 0.5));
-const MIX_COL_W = Math.min(340, SCREEN_W - 44);
+const HERO_CARD_W = Math.min(246, Math.round(SCREEN_W * 0.65));
+const MIX_COL_W = Math.min(336, SCREEN_W - 44);
 
 type HomePill = 'all' | 'recent' | 'favorites' | 'most_played' | 'unplayed';
 
@@ -80,6 +96,30 @@ function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
   };
 }
 
+/** Subtle staggered entrance for organic page reveal (100% UI-thread) */
+const OrganicSection = memo(function OrganicSection({
+  delay = 0,
+  children,
+}: {
+  delay?: number;
+  children: React.ReactNode;
+}) {
+  const opacity = useSharedValue(0);
+  const translateY = useSharedValue(14);
+
+  useEffect(() => {
+    opacity.value = withDelay(delay, withTiming(1, { duration: 340 }));
+    translateY.value = withDelay(delay, withSpring(0, MOTION.glide));
+  }, [delay, opacity, translateY]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ translateY: translateY.value }],
+  }));
+
+  return <Animated.View style={[styles.sectionBlock, animStyle]}>{children}</Animated.View>;
+});
+
 export default function LokdinHomeScreen() {
   const router = useRouter();
   const {
@@ -99,8 +139,39 @@ export default function LokdinHomeScreen() {
     currentTrack?.artworkUri ?? null
   );
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showInsights, setShowInsights] = useState(false);
   const [menuTrack, setMenuTrack] = useState<ScannedTrack | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  // UI-thread scroll parallax for ambient artwork wash
+  const scrollY = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      scrollY.value = e.contentOffset.y;
+    },
+  });
+
+  const parallaxWashStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        translateY: interpolate(
+          scrollY.value,
+          [-60, 0, 260],
+          [24, 0, -68],
+          Extrapolation.CLAMP
+        ),
+      },
+      {
+        scale: interpolate(
+          scrollY.value,
+          [-80, 0],
+          [1.12, 1],
+          Extrapolation.CLAMP
+        ),
+      },
+    ],
+    opacity: interpolate(scrollY.value, [0, 220], [1, 0.25], Extrapolation.CLAMP),
+  }));
 
   const displayTracks = useMemo(
     () => (allTracks.length > 0 ? allTracks : MOCK_TRACKS.map(mockToScannedTrack)),
@@ -159,7 +230,6 @@ export default function LokdinHomeScreen() {
     [playlists]
   );
 
-  // Pool tailored by the active Home pill
   const pillTracks = useMemo(() => {
     if (activePill === 'recent') {
       return [...displayTracks].sort((a, b) => (b.dateAdded ?? 0) - (a.dateAdded ?? 0));
@@ -180,14 +250,12 @@ export default function LokdinHomeScreen() {
     return displayTracks;
   }, [activePill, displayTracks, favIds, trackMeta]);
 
-  // Compact 2x2 Jump Back In grid
   const jumpBackTracks = useMemo(() => {
     return [...pillTracks]
       .sort((a, b) => (trackMeta[b.id]?.lastPlayedAt ?? 0) - (trackMeta[a.id]?.lastPlayedAt ?? 0))
       .slice(0, 4);
   }, [pillTracks, trackMeta]);
 
-  // 1. New Songs (or active pill spotlight)
   const spotlightTracks = useMemo(() => {
     if (activePill === 'all') {
       return [...displayTracks]
@@ -205,7 +273,6 @@ export default function LokdinHomeScreen() {
     return 'New Songs';
   }, [activePill]);
 
-  // 2. Favorites
   const favoriteTracks = useMemo(() => {
     const liked = displayTracks.filter((t) => favIds.has(t.id));
     if (liked.length > 0) return liked.slice(0, 12);
@@ -219,7 +286,6 @@ export default function LokdinHomeScreen() {
     [displayTracks, favIds]
   );
 
-  // 3. Albums
   const albumGroups = useMemo(() => {
     const map = new Map<
       string,
@@ -234,7 +300,6 @@ export default function LokdinHomeScreen() {
     return Array.from(map.values()).slice(0, 12);
   }, [pillTracks]);
 
-  // 4. Artists
   const artistGroups = useMemo(() => {
     const map = new Map<string, ScannedTrack[]>();
     for (const t of pillTracks) {
@@ -250,7 +315,6 @@ export default function LokdinHomeScreen() {
       .slice(0, 12);
   }, [pillTracks]);
 
-  // 5. Quick Picks (4-row horizontally paged song columns)
   const quickPickColumns = useMemo(() => {
     const cols: ScannedTrack[][] = [];
     const pool = pillTracks.slice(0, 16);
@@ -279,42 +343,45 @@ export default function LokdinHomeScreen() {
 
   const activePillBg = theme.isLight ? theme.text : '#FFFFFF';
   const activePillText = theme.isLight ? theme.bg : '#000000';
+  const softTileBg = theme.isLight ? 'rgba(0,0,0,0.045)' : 'rgba(255,255,255,0.055)';
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
-      {/* Ambient Artwork Wash */}
-      <View pointerEvents="none" style={styles.chameleonWrap}>
+      {/* Parallax Ambient Artwork Wash */}
+      <Animated.View pointerEvents="none" style={[styles.chameleonWrap, parallaxWashStyle]}>
         {chameleonUri ? (
           <Image
             source={{ uri: chameleonUri }}
-            style={[StyleSheet.absoluteFill, { opacity: theme.isLight ? 0.2 : 0.32 }]}
+            style={[StyleSheet.absoluteFill, { opacity: theme.isLight ? 0.22 : 0.34 }]}
             contentFit="cover"
-            blurRadius={65}
-            transition={500}
+            blurRadius={70}
+            transition={550}
           />
         ) : (
           <LinearGradient
-            colors={[`${theme.accent}30`, 'transparent']}
-            start={{ x: 0.15, y: 0 }}
+            colors={[`${theme.accent}2E`, 'transparent']}
+            start={{ x: 0.12, y: 0 }}
             end={{ x: 0.85, y: 1 }}
             style={StyleSheet.absoluteFill}
           />
         )}
         <LinearGradient
           colors={['transparent', theme.bg]}
-          locations={[0.12, 1]}
+          locations={[0.14, 1]}
           style={StyleSheet.absoluteFill}
         />
-      </View>
+      </Animated.View>
 
-      <ScrollView
+      <Animated.ScrollView
+        onScroll={scrollHandler}
+        scrollEventThrottle={16}
         contentContainerStyle={styles.scrollBody}
         showsVerticalScrollIndicator={false}
       >
-        {/* TOP HEADER: Brand + Greeting (Left) & [Equalizer | Settings] Capsule (Right) */}
+        {/* QUIET EDITORIAL HEADER */}
         <View style={styles.topHeader}>
           <View style={styles.brandLeft}>
-            <LokdinLogoPlaceholder size={32} color={theme.text} />
+            <LokdinLogoPlaceholder size={30} color={theme.text} />
             <View>
               <Text style={[styles.greetingText, { color: theme.textMuted }]}>
                 {getGreeting()}
@@ -325,61 +392,70 @@ export default function LokdinHomeScreen() {
             </View>
           </View>
 
-          <View
-            style={[
-              styles.headerCapsule,
-              { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
-            ]}
+          <LiquidGlassSurface
+            radius={22}
+            intensity={64}
+            contentStyle={styles.headerCapsuleInner}
           >
-            <Pressable
+            <SpringPressable
+              scaleTo={0.88}
+              onPress={() => {
+                hapticTap();
+                setShowInsights(true);
+              }}
+              style={styles.capsuleIconBtn}
+            >
+              <BarChart3 size={17} color={theme.text} strokeWidth={2} />
+            </SpringPressable>
+            <View style={[styles.capsuleDivider, { backgroundColor: theme.border }]} />
+            <SpringPressable
+              scaleTo={0.88}
               onPress={() => {
                 hapticTap();
                 router.push('/dsp');
               }}
               style={styles.capsuleIconBtn}
             >
-              <SlidersHorizontal size={18} color={theme.text} strokeWidth={2.1} />
-            </Pressable>
-            <View
-              style={[
-                styles.capsuleDivider,
-                { backgroundColor: theme.border },
-              ]}
-            />
-            <Pressable
+              <SlidersHorizontal size={17} color={theme.text} strokeWidth={2} />
+            </SpringPressable>
+            <View style={[styles.capsuleDivider, { backgroundColor: theme.border }]} />
+            <SpringPressable
+              scaleTo={0.88}
               onPress={() => {
                 hapticTap();
                 router.push('/lyrics');
               }}
               style={styles.capsuleIconBtn}
             >
-              <Settings size={18} color={theme.text} strokeWidth={2.1} />
-            </Pressable>
-          </View>
+              <Settings size={17} color={theme.text} strokeWidth={2} />
+            </SpringPressable>
+          </LiquidGlassSurface>
         </View>
 
-        {/* RELEVANT FILTER PILLS + 1-TAP SHUFFLE */}
+        {/* FILTER PILLS + SHUFFLE */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.pillsRow}
         >
-          <Pressable
+          <SpringPressable
+            scaleTo={0.94}
             onPress={handleShuffleAll}
             style={[
               styles.shufflePill,
-              { backgroundColor: `${theme.accent}22`, borderColor: `${theme.accent}66` },
+              { backgroundColor: `${theme.accent}1C` },
             ]}
           >
-            <Shuffle size={13} color={theme.accent} strokeWidth={2.5} />
+            <Shuffle size={13} color={theme.accent} strokeWidth={2.4} />
             <Text style={[styles.shufflePillText, { color: theme.accent }]}>Shuffle</Text>
-          </Pressable>
+          </SpringPressable>
 
           {HOME_PILLS.map((pill) => {
             const active = activePill === pill.id;
             return (
-              <Pressable
+              <SpringPressable
                 key={pill.id}
+                scaleTo={0.94}
                 onPress={() => {
                   hapticSnap();
                   setActivePill(pill.id);
@@ -387,8 +463,7 @@ export default function LokdinHomeScreen() {
                 style={[
                   styles.filterPill,
                   {
-                    backgroundColor: active ? activePillBg : theme.surfaceAlt,
-                    borderColor: active ? activePillBg : theme.border,
+                    backgroundColor: active ? activePillBg : softTileBg,
                   },
                 ]}
               >
@@ -400,89 +475,92 @@ export default function LokdinHomeScreen() {
                 >
                   {pill.label}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             );
           })}
         </ScrollView>
 
         {/* UPDATE BANNER (Only shown when a newer GitHub APK release exists) */}
         {updateInfo?.hasUpdate && (
-          <Pressable
-            onPress={() => {
-              hapticMedium();
-              openUpdateDownload(updateInfo.downloadUrl);
-            }}
-            style={[
-              styles.updateBanner,
-              { backgroundColor: theme.surfaceAlt, borderColor: theme.accent },
-            ]}
-          >
-            <Download size={18} color={theme.accent} strokeWidth={2.2} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.updateTitle, { color: theme.text }]}>
-                Lokdin v{updateInfo.latestVersion} is available
-              </Text>
-              <Text style={[styles.updateSub, { color: theme.textMuted }]}>
-                Installed v{updateInfo.currentVersion} • Tap to download APK
-              </Text>
-            </View>
-            <ChevronRight size={18} color={theme.textMuted} />
-          </Pressable>
-        )}
-
-        {/* COMPACT 2x2 JUMP BACK IN GRID */}
-        {jumpBackTracks.length > 0 && (
-          <View style={styles.quickGrid}>
-            {jumpBackTracks.map((track, idx) => {
-              const active = currentTrack?.id === track.id;
-              return (
-                <Pressable
-                  key={`jb-${track.id}-${idx}`}
-                  onPress={() => handlePlay(track, jumpBackTracks, idx)}
-                  onLongPress={() => {
-                    hapticMedium();
-                    setMenuTrack(track);
-                  }}
-                  style={[
-                    styles.quickTile,
-                    {
-                      backgroundColor: theme.surfaceAlt,
-                      borderColor: active ? theme.accent : theme.border,
-                    },
-                  ]}
-                >
-                  <TrackArtwork
-                    uri={track.uri}
-                    artworkUri={track.artworkUri}
-                    size={54}
-                    borderRadius={10}
-                    theme={theme}
-                  />
-                  <View style={styles.quickTileMeta}>
-                    <Text
-                      style={[
-                        styles.quickTileTitle,
-                        { color: active ? theme.accent : theme.text },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {track.title}
-                    </Text>
-                    <Text
-                      style={[styles.quickTileSub, { color: theme.textMuted }]}
-                      numberOfLines={1}
-                    >
-                      {track.artist}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
+          <View style={{ paddingHorizontal: 18 }}>
+            <SpringPressable
+              scaleTo={0.98}
+              onPress={() => {
+                hapticMedium();
+                openUpdateDownload(updateInfo.downloadUrl);
+              }}
+            >
+              <LiquidGlassSurface radius={18} contentStyle={styles.updateBanner}>
+                <Download size={18} color={theme.accent} strokeWidth={2.2} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.updateTitle, { color: theme.text }]}>
+                    Lokdin v{updateInfo.latestVersion} is available
+                  </Text>
+                  <Text style={[styles.updateSub, { color: theme.textMuted }]}>
+                    Installed v{updateInfo.currentVersion} · Tap to download
+                  </Text>
+                </View>
+                <ChevronRight size={17} color={theme.textMuted} />
+              </LiquidGlassSurface>
+            </SpringPressable>
           </View>
         )}
 
-        {/* 1. NEW SONGS / ACTIVE PILL SPOTLIGHT */}
-        <View style={styles.sectionBlock}>
+        {/* COMPACT 2x2 JUMP BACK IN (Borderless Tonal Tiles) */}
+        {jumpBackTracks.length > 0 && (
+          <OrganicSection delay={30}>
+            <View style={styles.quickGrid}>
+              {jumpBackTracks.map((track, idx) => {
+                const active = currentTrack?.id === track.id;
+                return (
+                  <SpringPressable
+                    key={`jb-${track.id}-${idx}`}
+                    scaleTo={0.96}
+                    onPress={() => handlePlay(track, jumpBackTracks, idx)}
+                    onLongPress={() => {
+                      hapticMedium();
+                      setMenuTrack(track);
+                    }}
+                    style={[
+                      styles.quickTile,
+                      {
+                        backgroundColor: active ? `${theme.accent}18` : softTileBg,
+                      },
+                    ]}
+                  >
+                    <TrackArtwork
+                      uri={track.uri}
+                      artworkUri={track.artworkUri}
+                      size={52}
+                      borderRadius={10}
+                      theme={theme}
+                    />
+                    <View style={styles.quickTileMeta}>
+                      <Text
+                        style={[
+                          styles.quickTileTitle,
+                          { color: active ? theme.accent : theme.text },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {track.title}
+                      </Text>
+                      <Text
+                        style={[styles.quickTileSub, { color: theme.textMuted }]}
+                        numberOfLines={1}
+                      >
+                        {track.artist}
+                      </Text>
+                    </View>
+                  </SpringPressable>
+                );
+              })}
+            </View>
+          </OrganicSection>
+        )}
+
+        {/* 1. NEW SONGS / ACTIVE SPOTLIGHT */}
+        <OrganicSection delay={70}>
           <Text
             style={[
               styles.sectionTitle,
@@ -497,26 +575,27 @@ export default function LokdinHomeScreen() {
             contentContainerStyle={styles.hScroll}
           >
             {spotlightTracks.map((track, idx) => (
-              <Pressable
+              <SpringPressable
                 key={`spot-${track.id}-${idx}`}
+                scaleTo={0.97}
                 onPress={() => handlePlay(track, spotlightTracks, idx)}
                 onLongPress={() => {
                   hapticMedium();
                   setMenuTrack(track);
                 }}
-                style={[styles.portraitCard, { borderColor: theme.border }]}
+                style={styles.portraitCard}
               >
                 <TrackArtwork
                   uri={track.uri}
                   artworkUri={track.artworkUri}
                   size={HERO_CARD_W}
-                  borderRadius={22}
+                  borderRadius={24}
                   theme={theme}
                 />
                 <LinearGradient
                   pointerEvents="none"
-                  colors={['transparent', 'rgba(8,10,12,0.48)', 'rgba(8,10,12,0.95)']}
-                  locations={[0.38, 0.72, 1]}
+                  colors={['transparent', 'rgba(6,8,10,0.42)', 'rgba(6,8,10,0.92)']}
+                  locations={[0.42, 0.74, 1]}
                   style={StyleSheet.absoluteFill}
                 />
                 <View style={styles.portraitBottomRow}>
@@ -529,17 +608,17 @@ export default function LokdinHomeScreen() {
                     </Text>
                   </View>
                   <View style={styles.heroPlayBubble}>
-                    <Play size={14} color="#000000" fill="#000000" style={{ marginLeft: 1.5 }} />
+                    <Play size={13} color="#090B0E" fill="#090B0E" style={{ marginLeft: 1.5 }} />
                   </View>
                 </View>
-              </Pressable>
+              </SpringPressable>
             ))}
           </ScrollView>
-        </View>
+        </OrganicSection>
 
         {/* 2. FAVORITES */}
         {activePill !== 'favorites' && (
-          <View style={styles.sectionBlock}>
+          <OrganicSection delay={110}>
             <View style={styles.sectionHeaderSpread}>
               <Text
                 style={[
@@ -549,7 +628,8 @@ export default function LokdinHomeScreen() {
               >
                 {hasLikedSongs ? 'Favorites' : 'Top Songs'}
               </Text>
-              <Pressable
+              <SpringPressable
+                scaleTo={0.94}
                 onPress={() => {
                   hapticTap();
                   router.push('/playlists');
@@ -560,7 +640,7 @@ export default function LokdinHomeScreen() {
                   See all
                 </Text>
                 <ChevronRight size={15} color={theme.textMuted} />
-              </Pressable>
+              </SpringPressable>
             </View>
 
             <ScrollView
@@ -569,8 +649,9 @@ export default function LokdinHomeScreen() {
               contentContainerStyle={styles.hScroll}
             >
               {favoriteTracks.map((track, idx) => (
-                <Pressable
+                <SpringPressable
                   key={`fav-${track.id}-${idx}`}
+                  scaleTo={0.96}
                   onPress={() => handlePlay(track, favoriteTracks, idx)}
                   onLongPress={() => {
                     hapticMedium();
@@ -582,12 +663,12 @@ export default function LokdinHomeScreen() {
                     <TrackArtwork
                       uri={track.uri}
                       artworkUri={track.artworkUri}
-                      size={152}
-                      borderRadius={16}
+                      size={150}
+                      borderRadius={18}
                       theme={theme}
                     />
                     <View style={styles.cornerPlayBadge}>
-                      <Play size={12} color="#FFFFFF" fill="#FFFFFF" style={{ marginLeft: 1 }} />
+                      <Play size={11} color="#FFFFFF" fill="#FFFFFF" style={{ marginLeft: 1 }} />
                     </View>
                   </View>
                   <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
@@ -596,14 +677,14 @@ export default function LokdinHomeScreen() {
                   <Text style={[styles.cardSub, { color: theme.textMuted }]} numberOfLines={1}>
                     {track.artist}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               ))}
             </ScrollView>
-          </View>
+          </OrganicSection>
         )}
 
         {/* 3. ALBUMS */}
-        <View style={styles.sectionBlock}>
+        <OrganicSection delay={150}>
           <View style={styles.sectionHeaderSpread}>
             <Text
               style={[
@@ -613,7 +694,8 @@ export default function LokdinHomeScreen() {
             >
               Albums
             </Text>
-            <Pressable
+            <SpringPressable
+              scaleTo={0.94}
               onPress={() => {
                 hapticTap();
                 router.push('/library');
@@ -624,7 +706,7 @@ export default function LokdinHomeScreen() {
                 Library
               </Text>
               <ChevronRight size={15} color={theme.textMuted} />
-            </Pressable>
+            </SpringPressable>
           </View>
 
           <ScrollView
@@ -633,16 +715,17 @@ export default function LokdinHomeScreen() {
             contentContainerStyle={styles.hScroll}
           >
             {albumGroups.map((grp, idx) => (
-              <Pressable
+              <SpringPressable
                 key={`alb-${grp.album}-${idx}`}
+                scaleTo={0.96}
                 onPress={() => handlePlay(grp.tracks[0], grp.tracks, 0)}
                 style={styles.squareCard}
               >
                 <TrackArtwork
                   uri={grp.cover.uri}
                   artworkUri={grp.cover.artworkUri}
-                  size={152}
-                  borderRadius={16}
+                  size={150}
+                  borderRadius={18}
                   theme={theme}
                 />
                 <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
@@ -651,13 +734,13 @@ export default function LokdinHomeScreen() {
                 <Text style={[styles.cardSub, { color: theme.textMuted }]} numberOfLines={1}>
                   {grp.artist}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             ))}
           </ScrollView>
-        </View>
+        </OrganicSection>
 
         {/* 4. ARTISTS */}
-        <View style={styles.sectionBlock}>
+        <OrganicSection delay={190}>
           <Text
             style={[
               styles.sectionTitle,
@@ -672,33 +755,32 @@ export default function LokdinHomeScreen() {
             contentContainerStyle={styles.hScroll}
           >
             {artistGroups.map((art) => (
-              <Pressable
+              <SpringPressable
                 key={art.name}
+                scaleTo={0.95}
                 onPress={() => handlePlay(art.tracks[0], art.tracks, 0)}
                 style={styles.artistCard}
               >
-                <View style={[styles.artistRing, { borderColor: theme.border }]}>
-                  <TrackArtwork
-                    uri={art.cover?.uri}
-                    artworkUri={art.cover?.artworkUri}
-                    size={112}
-                    borderRadius={56}
-                    theme={theme}
-                  />
-                </View>
+                <TrackArtwork
+                  uri={art.cover?.uri}
+                  artworkUri={art.cover?.artworkUri}
+                  size={112}
+                  borderRadius={56}
+                  theme={theme}
+                />
                 <Text style={[styles.artistName, { color: theme.text }]} numberOfLines={1}>
                   {art.name}
                 </Text>
                 <Text style={[styles.artistSub, { color: theme.textMuted }]} numberOfLines={1}>
                   {art.tracks.length} {art.tracks.length === 1 ? 'song' : 'songs'}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             ))}
           </ScrollView>
-        </View>
+        </OrganicSection>
 
-        {/* 5. QUICK PICKS (4-Row Paged Song List) */}
-        <View style={styles.sectionBlock}>
+        {/* 5. QUICK PICKS */}
+        <OrganicSection delay={220}>
           <Text
             style={[
               styles.sectionTitle,
@@ -720,8 +802,14 @@ export default function LokdinHomeScreen() {
                   const globalIdx = colIdx * 4 + rowIdx;
                   const active = currentTrack?.id === track.id;
                   return (
-                    <Pressable
+                    <SwipeableTrackRow
                       key={`${track.id}-${rowIdx}`}
+                      onSwipeRight={() => playNext(track)}
+                      onSwipeLeft={() => toggleFavorite(track.id)}
+                      isLiked={favIds.has(track.id)}
+                    >
+                    <SpringPressable
+                      scaleTo={0.98}
                       onPress={() => handlePlay(track, pillTracks, globalIdx)}
                       onLongPress={() => {
                         hapticMedium();
@@ -729,13 +817,16 @@ export default function LokdinHomeScreen() {
                       }}
                       style={styles.mixSongRow}
                     >
-                      <TrackArtwork
-                        uri={track.uri}
-                        artworkUri={track.artworkUri}
-                        size={52}
-                        borderRadius={10}
-                        theme={theme}
-                      />
+                      <View style={{ position: 'relative' }}>
+                        <TrackArtwork
+                          uri={track.uri}
+                          artworkUri={track.artworkUri}
+                          size={52}
+                          borderRadius={12}
+                          theme={theme}
+                        />
+                        {active && <PlayingEqBadge active color={theme.accent} borderRadius={12} />}
+                      </View>
                       <View style={{ flex: 1 }}>
                         <Text
                           style={[
@@ -763,14 +854,15 @@ export default function LokdinHomeScreen() {
                       >
                         <MoreVertical size={18} color={theme.textMuted} />
                       </Pressable>
-                    </Pressable>
+                    </SpringPressable>
+                    </SwipeableTrackRow>
                   );
                 })}
               </View>
             ))}
           </ScrollView>
-        </View>
-      </ScrollView>
+        </OrganicSection>
+      </Animated.ScrollView>
 
       <BitChordContextMenu
         visible={Boolean(menuTrack)}
@@ -817,6 +909,8 @@ export default function LokdinHomeScreen() {
         }
       />
 
+      <ListeningInsightsModal visible={showInsights} onClose={() => setShowInsights(false)} onPlayTrack={handlePlay} />
+
       <OnboardingModal
         visible={showOnboarding}
         onComplete={() => setShowOnboarding(false)}
@@ -832,15 +926,15 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    height: 290,
+    height: 310,
     overflow: 'hidden',
   },
-  scrollBody: { paddingTop: 10, paddingBottom: 165, gap: 22 },
+  scrollBody: { paddingTop: 12, paddingBottom: 170, gap: 26 },
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
   brandLeft: {
     flexDirection: 'row',
@@ -849,20 +943,18 @@ const styles = StyleSheet.create({
   },
   greetingText: {
     fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.3,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
   brandTitle: {
-    fontSize: 21,
-    fontWeight: '900',
-    letterSpacing: -0.4,
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.5,
     marginTop: -2,
   },
-  headerCapsule: {
+  headerCapsuleInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 999,
     paddingHorizontal: 4,
     height: 40,
   },
@@ -873,43 +965,38 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   capsuleDivider: {
-    width: 1,
-    height: 18,
+    width: StyleSheet.hairlineWidth,
+    height: 16,
   },
   pillsRow: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     gap: 8,
   },
   shufflePill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderWidth: 1,
     borderRadius: 999,
     paddingHorizontal: 15,
     paddingVertical: 9,
   },
   shufflePillText: {
     fontSize: 13,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   filterPill: {
-    borderWidth: 1,
     borderRadius: 999,
     paddingHorizontal: 17,
     paddingVertical: 9,
   },
   filterPillText: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   updateBanner: {
-    marginHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    borderWidth: 1,
-    borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
@@ -918,59 +1005,57 @@ const styles = StyleSheet.create({
   quickGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 9,
-    paddingHorizontal: 16,
+    gap: 10,
+    paddingHorizontal: 18,
   },
   quickTile: {
-    width: '48.6%',
+    width: '48.4%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    borderWidth: 1,
     borderRadius: 14,
     padding: 5,
     paddingRight: 10,
   },
   quickTileMeta: { flex: 1, gap: 1 },
-  quickTileTitle: { fontSize: 12.5, fontWeight: '800' },
+  quickTileTitle: { fontSize: 12.5, fontWeight: '700' },
   quickTileSub: { fontSize: 11, fontWeight: '500' },
-  sectionBlock: { gap: 12 },
+  sectionBlock: { gap: 13 },
   sectionHeaderSpread: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
   seeAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   sectionTitle: {
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '800',
-    letterSpacing: -0.3,
-    paddingHorizontal: 16,
+    letterSpacing: -0.4,
+    paddingHorizontal: 18,
   },
   sectionTitleInline: {
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '800',
-    letterSpacing: -0.3,
+    letterSpacing: -0.4,
   },
-  hScroll: { paddingHorizontal: 16, gap: 14 },
+  hScroll: { paddingHorizontal: 18, gap: 14 },
   portraitCard: {
     width: HERO_CARD_W,
-    height: Math.round(HERO_CARD_W * 1.15),
-    borderRadius: 22,
+    height: Math.round(HERO_CARD_W * 1.14),
+    borderRadius: 24,
     overflow: 'hidden',
     backgroundColor: '#121214',
-    borderWidth: 1,
     justifyContent: 'flex-end',
   },
   portraitBottomRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 10,
-    padding: 14,
+    padding: 16,
   },
-  portraitTitle: { color: '#FFFFFF', fontSize: 17.5, fontWeight: '800' },
-  portraitSub: { color: 'rgba(255,255,255,0.72)', fontSize: 12.5, fontWeight: '500', marginTop: 1 },
+  portraitTitle: { color: '#FFFFFF', fontSize: 17.5, fontWeight: '800', letterSpacing: -0.2 },
+  portraitSub: { color: 'rgba(255,255,255,0.74)', fontSize: 12.5, fontWeight: '500', marginTop: 1 },
   heroPlayBubble: {
     width: 34,
     height: 34,
@@ -979,32 +1064,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  squareCard: { width: 152, gap: 6 },
-  squareArtWrap: { width: 152, height: 152, position: 'relative' },
+  squareCard: { width: 150, gap: 6 },
+  squareArtWrap: { width: 150, height: 150, position: 'relative' },
   cornerPlayBadge: {
     position: 'absolute',
-    right: 8,
-    bottom: 8,
+    right: 9,
+    bottom: 9,
     width: 30,
     height: 30,
     borderRadius: 15,
-    backgroundColor: 'rgba(12,12,15,0.72)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(10,12,15,0.68)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardTitle: { fontSize: 14, fontWeight: '700', marginTop: 2 },
+  cardTitle: { fontSize: 14, fontWeight: '700', marginTop: 3 },
   cardSub: { fontSize: 12, fontWeight: '500', marginTop: -2 },
-  artistCard: { width: 118, alignItems: 'center', gap: 6 },
-  artistRing: {
-    padding: 3,
-    borderRadius: 62,
-    borderWidth: 1,
-  },
-  artistName: { fontSize: 13.5, fontWeight: '700', textAlign: 'center', marginTop: 2 },
+  artistCard: { width: 114, alignItems: 'center', gap: 6 },
+  artistName: { fontSize: 13.5, fontWeight: '700', textAlign: 'center', marginTop: 3 },
   artistSub: { fontSize: 11.5, fontWeight: '500', marginTop: -3 },
-  mixCol: { gap: 12 },
+  mixCol: { gap: 13 },
   mixSongRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   mixSongTitle: { fontSize: 14.5, fontWeight: '700' },
   mixSongArtist: { fontSize: 12.5, marginTop: 2 },

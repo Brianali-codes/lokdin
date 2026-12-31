@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -15,9 +16,11 @@ import { useLokdinApp } from '../context/LokdinAppContext';
 import { useAppearance } from '../theme/appearanceStore';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
+import { MOTION } from './MotionPrimitives';
 import { TrackArtwork } from './TrackArtwork';
 
-const SWIPE_THRESHOLD = 52;
+const SWIPE_X_THRESHOLD = 48;
+const SWIPE_UP_THRESHOLD = -36;
 
 export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
   const router = useRouter();
@@ -25,18 +28,23 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
   const { glass } = useAppearance();
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // UI-thread shared values (zero React re-renders during gesture or bass pulse)
   const translateX = useSharedValue(0);
+  const translateY = useSharedValue(0);
+  const pressScale = useSharedValue(1);
   const bassGlow = useSharedValue(0);
+  const progress = useSharedValue(0);
 
   const sync = useCallback(async () => {
     try {
       const snap = await audioEngine.getPlaybackSnapshot();
       setIsPlaying(snap.isPlaying);
+      const dur = snap.durationMs || currentTrack?.durationMs || 0;
+      const ratio = dur > 0 ? Math.max(0, Math.min(1, snap.positionMs / dur)) : 0;
+      progress.value = withTiming(ratio, { duration: 420 });
     } catch {
       // ignore
     }
-  }, []);
+  }, [currentTrack?.durationMs, progress]);
 
   useEffect(() => {
     sync();
@@ -44,7 +52,6 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
     return () => clearInterval(id);
   }, [sync]);
 
-  // Lightweight 10fps peak poll ONLY while playing -> drives Reanimated UI-thread rim glow
   useEffect(() => {
     if (!isPlaying || !glass.enabled || !glass.bassGlow) {
       bassGlow.value = withTiming(0, { duration: 220 });
@@ -56,16 +63,21 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
         const p = await audioEngine.getPeakAndOverload();
         if (!active) return;
         const level = Math.min(1, Math.max(0, Math.max(p.peakL, p.peakR)));
-        bassGlow.value = withTiming(level, { duration: 100 });
+        bassGlow.value = withTiming(level, { duration: 105 });
       } catch {
         // ignore
       }
-    }, 105);
+    }, 110);
     return () => {
       active = false;
       clearInterval(id);
     };
   }, [isPlaying, bassGlow, glass.enabled, glass.bassGlow]);
+
+  const openPlayer = useCallback(() => {
+    hapticTap();
+    router.push('/player');
+  }, [router]);
 
   const handleToggle = useCallback(async () => {
     hapticMedium();
@@ -86,50 +98,74 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
     await sync();
   }, [sync]);
 
-  const panGesture = useMemo(
+  const gesture = useMemo(
     () =>
       Gesture.Pan()
-        .activeOffsetX([-14, 14])
-        .failOffsetY([-12, 12])
+        .minDistance(10)
         .runOnJS(true)
         .onUpdate((e) => {
-          translateX.value = Math.max(-72, Math.min(72, e.translationX * 0.55));
+          if (Math.abs(e.translationY) > Math.abs(e.translationX) && e.translationY < 0) {
+            translateY.value = Math.max(-52, e.translationY * 0.65);
+            translateX.value = withSpring(0, MOTION.press);
+          } else {
+            translateX.value = Math.max(-72, Math.min(72, e.translationX * 0.55));
+            translateY.value = withSpring(0, MOTION.press);
+          }
         })
         .onEnd((e) => {
-          if (e.translationX < -SWIPE_THRESHOLD) {
+          if (e.translationY < SWIPE_UP_THRESHOLD || e.velocityY < -650) {
+            openPlayer();
+          } else if (e.translationX < -SWIPE_X_THRESHOLD) {
             handleNext();
-          } else if (e.translationX > SWIPE_THRESHOLD) {
+          } else if (e.translationX > SWIPE_X_THRESHOLD) {
             handlePrev();
           }
-          translateX.value = withSpring(0, { damping: 18, stiffness: 260 });
+          translateX.value = withSpring(0, MOTION.glide);
+          translateY.value = withSpring(0, MOTION.glide);
         })
         .onFinalize(() => {
-          translateX.value = withSpring(0, { damping: 18, stiffness: 260 });
+          translateX.value = withSpring(0, MOTION.glide);
+          translateY.value = withSpring(0, MOTION.glide);
         }),
-    [translateX, handleNext, handlePrev]
+    [translateX, translateY, openPlayer, handleNext, handlePrev]
   );
 
-  const slideAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
-  }));
+  const motionStyle = useAnimatedStyle(() => {
+    const tilt = interpolate(translateX.value, [-72, 0, 72], [-1.2, 0, 1.2]);
+    const liftScale = interpolate(translateY.value, [-52, 0], [1.03, 1]);
+    return {
+      transform: [
+        { translateX: translateX.value },
+        { translateY: translateY.value },
+        { rotate: `${tilt}deg` },
+        { scale: pressScale.value * liftScale },
+      ],
+    };
+  });
 
   const rimGlowStyle = useAnimatedStyle(() => ({
-    opacity: bassGlow.value * 0.55,
+    opacity: bassGlow.value * 0.52,
+  }));
+
+  const progressThreadStyle = useAnimatedStyle(() => ({
+    width: `${Math.round(progress.value * 100)}%`,
   }));
 
   if (!currentTrack) return null;
 
   return (
-    <GestureDetector gesture={panGesture}>
-      <Animated.View style={[styles.wrap, slideAnimStyle]}>
+    <GestureDetector gesture={gesture}>
+      <Animated.View style={[styles.wrap, motionStyle]}>
         <Pressable
-          onPress={() => {
-            hapticTap();
-            router.push('/player');
+          onPressIn={() => {
+            pressScale.value = withSpring(0.975, MOTION.press);
           }}
+          onPressOut={() => {
+            pressScale.value = withSpring(1, MOTION.press);
+          }}
+          onPress={openPlayer}
         >
           <LiquidGlassSurface radius={28} intensity={76}>
-            {/* Audio-reactive accent rim overlay */}
             <Animated.View
               pointerEvents="none"
               style={[
@@ -184,6 +220,27 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
                 <FastForward size={21} color={theme.text} fill={theme.text} />
               </Pressable>
             </View>
+
+            {/* 2px Glowing Progress Thread */}
+            <View
+              pointerEvents="none"
+              style={[
+                styles.progressTrack,
+                {
+                  backgroundColor: theme.isLight
+                    ? 'rgba(0,0,0,0.08)'
+                    : 'rgba(255,255,255,0.10)',
+                },
+              ]}
+            >
+              <Animated.View
+                style={[
+                  styles.progressFill,
+                  { backgroundColor: theme.accent },
+                  progressThreadStyle,
+                ]}
+              />
+            </View>
           </LiquidGlassSurface>
         </Pressable>
       </Animated.View>
@@ -191,7 +248,6 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
   );
 });
 
-/** No-op export so legacy screen imports never duplicate the docked mini-player */
 export const MiniPlayerBar = memo(function MiniPlayerBar() {
   return null;
 });
@@ -202,8 +258,12 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   reactiveRim: {
-    position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
-    borderRadius: 28,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 27,
     borderWidth: 1.5,
   },
   innerRow: {
@@ -221,5 +281,18 @@ const styles = StyleSheet.create({
     height: 36,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  progressTrack: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    bottom: 0,
+    height: 2,
+    borderRadius: 2,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 2,
   },
 });

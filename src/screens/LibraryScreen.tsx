@@ -521,6 +521,9 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
         <FlatList
           data={detailFilteredTracks}
           keyExtractor={(item, idx) => `${item.id}-${idx}`}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={7}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 165 }}
           ListHeaderComponent={
