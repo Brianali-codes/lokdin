@@ -48,6 +48,7 @@ import { ONBOARDING_FLAG_FILE, OnboardingModal } from '../components/OnboardingM
 import { PlayingEqBadge } from '../components/PlayingEqBadge';
 import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 import {
@@ -145,6 +146,7 @@ export default function LokdinHomeScreen() {
 
   // UI-thread scroll parallax for ambient artwork wash
   const scrollY = useSharedValue(0);
+  const glassScroll = useGlassScroll();
   const scrollHandler = useAnimatedScrollHandler({
     onScroll: (e) => {
       scrollY.value = e.contentOffset.y;

@@ -5,7 +5,7 @@
 namespace lokdin {
 
 bool LokdinDspEngine::start(int32_t requestedSampleRate) {
-    return startWithOptions(requestedSampleRate, 0, false, 4);
+    return startWithOptions(requestedSampleRate, 0, false, 2);
 }
 
 bool LokdinDspEngine::startWithOptions(
@@ -14,28 +14,28 @@ bool LokdinDspEngine::startWithOptions(
     bool exclusive,
     int32_t bufferBurstMultiplier
 ) {
-    std::lock_guard<std::mutex> lock(streamMutex_);
+    stop();
 
     lastReqSampleRate_.store(requestedSampleRate, std::memory_order_relaxed);
     lastAudioApi_.store(audioApi, std::memory_order_relaxed);
     lastExclusive_.store(exclusive, std::memory_order_relaxed);
-    lastBurstMult_.store(bufferBurstMultiplier, std::memory_order_relaxed);
-
-    if (stream_) {
-        stream_->requestStop();
-        stream_->close();
-        stream_.reset();
-    }
+    lastBurstMult_.store(std::max(2, std::min(8, bufferBurstMultiplier)), std::memory_order_relaxed);
 
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output)
-           ->setPerformanceMode(oboe::PerformanceMode::None)
-           ->setSharingMode(exclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
-           ->setFormat(oboe::AudioFormat::Float)
-           ->setChannelCount(oboe::ChannelCount::Stereo)
-           ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::High)
-           ->setDataCallback(this)
-           ->setErrorCallback(this);
+        ->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(oboe::ChannelCount::Stereo)
+        ->setUsage(oboe::Usage::Media)
+        ->setContentType(oboe::ContentType::Music)
+        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Best)
+        ->setSharingMode(exclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
+        ->setDataCallback(this)
+        ->setErrorCallback(this);
+
+    if (requestedSampleRate > 0) {
+        builder.setSampleRate(requestedSampleRate);
+    }
 
     if (audioApi == 1) {
         builder.setAudioApi(oboe::AudioApi::AAudio);
@@ -43,30 +43,27 @@ bool LokdinDspEngine::startWithOptions(
         builder.setAudioApi(oboe::AudioApi::OpenSLES);
     }
 
-    if (requestedSampleRate > 0) {
-        builder.setSampleRate(requestedSampleRate);
+    oboe::Result result = builder.openStream(stream_);
+    if (result != oboe::Result::OK || !stream_) {
+        // Fallback to Shared + PerformanceMode::None if device rejects LowLatency/Exclusive
+        builder.setSharingMode(oboe::SharingMode::Shared)
+            ->setPerformanceMode(oboe::PerformanceMode::None);
+        result = builder.openStream(stream_);
+        if (result != oboe::Result::OK || !stream_) {
+            return false;
+        }
     }
 
-    oboe::Result res = builder.openStream(stream_);
-    if (res != oboe::Result::OK && exclusive) {
-        builder.setSharingMode(oboe::SharingMode::Shared);
-        res = builder.openStream(stream_);
-    }
-    if (res != oboe::Result::OK || !stream_) {
-        return false;
-    }
-
-    const int32_t mult = std::max(4, std::min(8, bufferBurstMultiplier));
     const int32_t burst = stream_->getFramesPerBurst();
     if (burst > 0) {
+        const int32_t mult = std::max(2, std::min(8, bufferBurstMultiplier));
         stream_->setBufferSizeInFrames(burst * mult);
     }
 
     sampleRate_.store(stream_->getSampleRate(), std::memory_order_relaxed);
-    const auto negotiatedApi = stream_->getAudioApi();
+    const auto api = stream_->getAudioApi();
     activeAudioApi_.store(
-        negotiatedApi == oboe::AudioApi::AAudio ? 1 :
-        (negotiatedApi == oboe::AudioApi::OpenSLES ? 2 : 0),
+        api == oboe::AudioApi::AAudio ? 1 : (api == oboe::AudioApi::OpenSLES ? 2 : 0),
         std::memory_order_relaxed
     );
 
@@ -76,14 +73,22 @@ bool LokdinDspEngine::startWithOptions(
     multibandComp_.reset();
     spatialFx_.reset();
     reverb_.reset();
-    lastDryL_ = 0.0;
-    lastDryR_ = 0.0;
+    limiter_.reset();
+    for (auto& s : stateL_) s.reset();
+    for (auto& s : stateR_) s.reset();
+    bassStateL_.reset();
+    bassStateR_.reset();
+    trebleStateL_.reset();
+    trebleStateR_.reset();
+    loudLowL_.reset();
+    loudLowR_.reset();
+    loudHighL_.reset();
+    loudHighR_.reset();
 
     return stream_->requestStart() == oboe::Result::OK;
 }
 
 void LokdinDspEngine::stop() {
-    std::lock_guard<std::mutex> lock(streamMutex_);
     if (stream_) {
         stream_->requestStop();
         stream_->close();
@@ -113,7 +118,7 @@ void LokdinDspEngine::setReplayGainDb(float db) noexcept {
 }
 
 void LokdinDspEngine::setHeadroomDb(float db) noexcept {
-    const float clamped = std::max(-18.0f, std::min(0.0f, db));
+    const float clamped = std::max(-24.0f, std::min(0.0f, db));
     headroomLinear_.store(std::pow(10.0f, clamped / 20.0f), std::memory_order_relaxed);
 }
 
@@ -128,7 +133,7 @@ void LokdinDspEngine::setTestToneEnabled(bool enabled) noexcept {
 void LokdinDspEngine::setMutedFade(bool muted) noexcept {
     mutedFade_.store(muted, std::memory_order_relaxed);
     fadeTarget_.store(muted ? 0.0f : 1.0f, std::memory_order_relaxed);
-    fadeDurationMs_.store(12.0f, std::memory_order_relaxed);
+    fadeDurationMs_.store(10.0f, std::memory_order_relaxed);
 }
 
 void LokdinDspEngine::setFadeRamp(float targetGain, float durationMs, int32_t curveType) noexcept {
@@ -157,22 +162,29 @@ void LokdinDspEngine::updateBand(
     double q, bool enabled, ChannelMode channel
 ) noexcept {
     if (index < 0 || index >= kMaxBands) return;
-    const int32_t current = activeBank_.load(std::memory_order_acquire);
-    const int32_t next = 1 - current;
 
-    banks_[next] = banks_[current];
-    banks_[next].bands[index] = computeBiquad(
-        type,
-        static_cast<double>(sampleRate_.load(std::memory_order_relaxed)),
-        freqHz, gainDb, q, enabled, channel
-    );
-    if (index + 1 > banks_[next].activeCount) {
-        banks_[next].activeCount = index + 1;
+    std::lock_guard<std::mutex> lock(eqWriteMutex_);
+    const int32_t cur = activeBank_.load(std::memory_order_acquire);
+    const int32_t next = 1 - cur;
+    banks_[next] = banks_[cur];
+
+    const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
+    banks_[next].bands[index] = computeBiquad(type, sr, freqHz, gainDb, q, enabled, channel);
+
+    // Recompute exact highest active band index so disabled tail bands cost zero CPU
+    int32_t count = 0;
+    for (int32_t i = kMaxBands - 1; i >= 0; --i) {
+        if (banks_[next].bands[i].enabled) {
+            count = i + 1;
+            break;
+        }
     }
+    banks_[next].activeCount = count;
     activeBank_.store(next, std::memory_order_release);
 }
 
 void LokdinDspEngine::setToneBass(double freqHz, double gainDb, double q, bool enabled) noexcept {
+    std::lock_guard<std::mutex> lock(eqWriteMutex_);
     const int32_t next = 1 - activeBass_.load(std::memory_order_acquire);
     bassCoeffs_[next] = computeBiquad(
         FilterType::LowShelf,
@@ -183,6 +195,7 @@ void LokdinDspEngine::setToneBass(double freqHz, double gainDb, double q, bool e
 }
 
 void LokdinDspEngine::setToneTreble(double freqHz, double gainDb, double q, bool enabled) noexcept {
+    std::lock_guard<std::mutex> lock(eqWriteMutex_);
     const int32_t next = 1 - activeTreble_.load(std::memory_order_acquire);
     trebleCoeffs_[next] = computeBiquad(
         FilterType::HighShelf,
@@ -244,13 +257,14 @@ void LokdinDspEngine::setSpatialFx(float crossfeedAmount, float haasMs, bool inv
 }
 
 void LokdinDspEngine::setLoudness(float amount) noexcept {
+    std::lock_guard<std::mutex> lock(eqWriteMutex_);
     const double amt = std::max(0.0, std::min(1.0, static_cast<double>(amount)));
     const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
     const int32_t next = 1 - activeLoudness_.load(std::memory_order_acquire);
     const bool en = amt > 0.005;
 
-    loudLowCoeffs_[next] = computeBiquad(FilterType::LowShelf, sr, 85.0, amt * 8.0, 0.7, en, ChannelMode::LR);
-    loudHighCoeffs_[next] = computeBiquad(FilterType::HighShelf, sr, 10000.0, amt * 4.5, 0.7, en, ChannelMode::LR);
+    loudLowCoeffs_[next] = computeBiquad(FilterType::LowShelf, sr, 95.0, amt * 7.5, 0.707, en, ChannelMode::LR);
+    loudHighCoeffs_[next] = computeBiquad(FilterType::HighShelf, sr, 9500.0, amt * 4.5, 0.707, en, ChannelMode::LR);
     activeLoudness_.store(next, std::memory_order_release);
 }
 
@@ -277,32 +291,27 @@ void LokdinDspEngine::getVisualizerSamples(float outBuf[kVisualizerSize]) const 
 }
 
 oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
-    oboe::AudioStream*,
+    oboe::AudioStream* audioStream,
     void* audioData,
     int32_t numFrames
 ) {
     auto* out = static_cast<float*>(audioData);
-    const double sr = static_cast<double>(sampleRate_.load(std::memory_order_relaxed));
+    const double sr = static_cast<double>(audioStream->getSampleRate());
+    const double smoothAlpha = 1.0 - std::exp(-1.0 / std::max(1.0, sr * 0.008)); // 8ms click-free smoothing
 
-    const double masterGain =
+    // Snapshot atomic targets once per callback
+    const double targetMasterGain =
         static_cast<double>(preampLinear_.load(std::memory_order_relaxed)) *
         static_cast<double>(replayGainLinear_.load(std::memory_order_relaxed)) *
         static_cast<double>(headroomLinear_.load(std::memory_order_relaxed));
-    const double swVol = static_cast<double>(softwareVolume_.load(std::memory_order_relaxed));
+    const double targetSwVol = static_cast<double>(softwareVolume_.load(std::memory_order_relaxed));
     const bool useLimiter = limiterEnabled_.load(std::memory_order_relaxed);
     const bool tone = testToneEnabled_.load(std::memory_order_relaxed);
+
     const double targetFade = static_cast<double>(fadeTarget_.load(std::memory_order_relaxed));
     const double fadeMs = static_cast<double>(fadeDurationMs_.load(std::memory_order_relaxed));
     const int32_t fadeCurve = fadeCurveType_.load(std::memory_order_relaxed);
     const double fadeStep = 1.0 / std::max(1.0, sr * (fadeMs * 0.001));
-
-    if (crossfadeResetReq_.exchange(false, std::memory_order_acquire)) {
-        crossfadeProgress_ = 0.0;
-    }
-    bool xfActive = crossfadeActive_.load(std::memory_order_acquire);
-    const double xfMs = static_cast<double>(crossfadeDurationMs_.load(std::memory_order_relaxed));
-    const int32_t xfCurve = crossfadeCurveType_.load(std::memory_order_relaxed);
-    const double xfStep = 1.0 / std::max(1.0, sr * (xfMs * 0.001));
 
     const FilterBank& bank = banks_[activeBank_.load(std::memory_order_acquire)];
     const BiquadCoeffs& bassC = bassCoeffs_[activeBass_.load(std::memory_order_acquire)];
@@ -311,16 +320,16 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     const BiquadCoeffs& loudLowC = loudLowCoeffs_[loudIdx];
     const BiquadCoeffs& loudHighC = loudHighCoeffs_[loudIdx];
 
-    const double stereoWidth = static_cast<double>(stereoX_.load(std::memory_order_relaxed));
+    const double targetStereoW = static_cast<double>(stereoX_.load(std::memory_order_relaxed));
     const bool mono = monoEnabled_.load(std::memory_order_relaxed);
     const double bal = static_cast<double>(balance_.load(std::memory_order_relaxed));
-    const double balL = bal > 0.0 ? (1.0 - bal) : 1.0;
-    const double balR = bal < 0.0 ? (1.0 + bal) : 1.0;
+    const double targetBalL = bal > 0.0 ? (1.0 - bal) : 1.0;
+    const double targetBalR = bal < 0.0 ? (1.0 + bal) : 1.0;
 
     const bool revOn = reverbEnabled_.load(std::memory_order_relaxed);
     const float revRoom = reverbRoom_.load(std::memory_order_relaxed);
     const float revDamp = reverbDamp_.load(std::memory_order_relaxed);
-    const float revWet = reverbWet_.load(std::memory_order_relaxed);
+    const double targetRevWet = revOn ? static_cast<double>(reverbWet_.load(std::memory_order_relaxed)) : 0.0;
     const float revWidth = reverbWidth_.load(std::memory_order_relaxed);
 
     const float subDrive = subDrive_.load(std::memory_order_relaxed);
@@ -348,6 +357,14 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     const bool bypass = dspBypass_.load(std::memory_order_relaxed);
     const bool matchBypass = loudnessMatchedBypass_.load(std::memory_order_relaxed);
 
+    if (crossfadeResetReq_.exchange(false, std::memory_order_acquire)) {
+        crossfadeProgress_ = 0.0;
+    }
+    bool xfActive = crossfadeActive_.load(std::memory_order_acquire);
+    const double xfMs = static_cast<double>(crossfadeDurationMs_.load(std::memory_order_relaxed));
+    const int32_t xfCurve = crossfadeCurveType_.load(std::memory_order_relaxed);
+    const double xfStep = 1.0 / std::max(1.0, sr * (xfMs * 0.001));
+
     const double phaseInc = 2.0 * M_PI * 440.0 / sr;
     float localPeakL = 0.0f;
     float localPeakR = 0.0f;
@@ -355,6 +372,14 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
     const int32_t vizStep = std::max(1, numFrames / kVisualizerSize);
 
     for (int32_t i = 0; i < numFrames; ++i) {
+        // Per-sample parameter smoothing (zero zipper noise)
+        smMasterGain_ += smoothAlpha * (targetMasterGain - smMasterGain_);
+        smSwVol_ += smoothAlpha * (targetSwVol - smSwVol_);
+        smStereoWidth_ += smoothAlpha * (targetStereoW - smStereoWidth_);
+        smBalL_ += smoothAlpha * (targetBalL - smBalL_);
+        smBalR_ += smoothAlpha * (targetBalR - smBalR_);
+        smRevWet_ += smoothAlpha * (targetRevWet - smRevWet_);
+
         float stereoFrame[2] = {0.0f, 0.0f};
         double dryL = 0.0, dryR = 0.0;
 
@@ -366,17 +391,17 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
         } else if (ringBuffer_.read(stereoFrame, 2) == 2) {
             dryL = static_cast<double>(stereoFrame[0]);
             dryR = static_cast<double>(stereoFrame[1]);
+            lastDryL_ = dryL;
+            lastDryR_ = dryR;
         } else {
-            // Smooth underrun decay prevents harsh static pops
+            // Smooth underrun decay prevents audible clicks/pops
             lastDryL_ *= 0.96;
             lastDryR_ *= 0.96;
             dryL = lastDryL_;
             dryR = lastDryR_;
         }
-        lastDryL_ = dryL;
-        lastDryR_ = dryR;
 
-        // True Overlapping Crossfade Mix (Incoming Deck + Outgoing Deck)
+        // True Overlapping Dual-Deck Crossfade
         if (!tone && xfActive) {
             float xfFrame[2] = {0.0f, 0.0f};
             double outL = 0.0, outR = 0.0;
@@ -414,10 +439,10 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
         const double drySq = 0.5 * (dryL * dryL + dryR * dryR);
         dryRms_ += 0.0004 * (drySq - dryRms_);
 
-        double l = dryL * masterGain;
-        double r = dryR * masterGain;
+        double l = dryL * smMasterGain_;
+        double r = dryR * smMasterGain_;
 
-        // 1. 64-Band EQ (LR, Left, Right, MidOnly, SideOnly)
+        // 1. 64-Band Parametric / Graphic EQ (LR, Left, Right, Mid, Side)
         for (int32_t b = 0; b < bank.activeCount; ++b) {
             const auto& c = bank.bands[b];
             if (!c.enabled) continue;
@@ -443,7 +468,7 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             }
         }
 
-        // 2. Tone Shelves + Loudness
+        // 2. Tone Shelves + Fletcher-Munson Loudness
         if (bassC.enabled) {
             l = processBiquad(l, bassC, bassStateL_);
             r = processBiquad(r, bassC, bassStateR_);
@@ -459,33 +484,42 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = processBiquad(r, loudHighC, loudHighR_);
         }
 
-        // 3. Sub-Bass Synth, 3-Band Comp, Analog Color, Spatial, Reverb
+        // 3. Psychoacoustic Sub-Bass Harmonic Synth
         subBass_.process(l, r, sr, subDrive, subMix, subCut);
+
+        // 4. 3-Band Multiband Compressor
         multibandComp_.process(l, r, sr, cLow, cMid, cHigh, cRatio, cMakeup, cMix);
+
+        // 5. Analog Tube / Tape / Aural Exciter
         colorizer_.process(l, r, sr, tubeD, tapeD, excMix);
 
-        if (std::abs(stereoWidth - 1.0) > 0.001) {
+        // 6. StereoX Mid-Side Expansion
+        if (std::abs(smStereoWidth_ - 1.0) > 0.001) {
             const double mid = (l + r) * 0.5;
-            const double side = (l - r) * 0.5 * stereoWidth;
+            const double side = (l - r) * 0.5 * smStereoWidth_;
             l = mid + side;
             r = mid - side;
         }
 
+        // 7. BS2B Crossfeed, Haas 3D Widener & Phase Flip
         spatialFx_.process(l, r, sr, cfAmt, haas, invL, invR);
 
+        // 8. Mono & L/R Balance
         if (mono) {
             const double m = (l + r) * 0.5;
             l = m;
             r = m;
         } else {
-            l *= balL;
-            r *= balR;
+            l *= smBalL_;
+            r *= smBalR_;
         }
 
-        if (revOn) {
-            reverb_.process(l, r, revRoom, revDamp, revWet, revWidth);
+        // 9. Studio Schroeder Stereo Reverb (smooth wet fade)
+        if (smRevWet_ > 0.0005) {
+            reverb_.process(l, r, sr, revRoom, revDamp, smRevWet_, revWidth);
         }
 
+        // Track wet RMS for Loudness-Matched A/B Bypass
         const double wetSq = 0.5 * (l * l + r * r);
         wetRms_ += 0.0004 * (wetSq - wetRms_);
 
@@ -498,14 +532,15 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
             r = dryR * matchGain;
         }
 
+        // 10. Transparent Mastering Peak Limiter & Overload Detection
         if (std::abs(l) > 0.99 || std::abs(r) > 0.99) {
             localOverload = true;
         }
         if (useLimiter) {
-            l = std::tanh(l);
-            r = std::tanh(r);
+            limiter_.process(l, r, sr);
         }
 
+        // 11. Click-Free Micro-Fade + Software Volume + TPDF Dither
         if (fadeProgress_ < targetFade) fadeProgress_ = std::min(targetFade, fadeProgress_ + fadeStep);
         else if (fadeProgress_ > targetFade) fadeProgress_ = std::max(targetFade, fadeProgress_ - fadeStep);
 
@@ -517,8 +552,8 @@ oboe::DataCallbackResult LokdinDspEngine::onAudioReady(
         }
         fadeGain_ = shapedFade;
 
-        l *= fadeGain_ * swVol;
-        r *= fadeGain_ * swVol;
+        l *= fadeGain_ * smSwVol_;
+        r *= fadeGain_ * smSwVol_;
 
         if (useDither) {
             l += dither_.nextNoise();

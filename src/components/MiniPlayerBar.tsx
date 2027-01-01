@@ -1,7 +1,7 @@
 // src/components/MiniPlayerBar.tsx
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { FastForward, Pause, Play } from 'lucide-react-native';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -24,9 +24,14 @@ const SWIPE_UP_THRESHOLD = -36;
 
 export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
   const router = useRouter();
+  const pathname = usePathname();
   const { theme, currentTrack } = useLokdinApp();
   const { glass } = useAppearance();
   const [isPlaying, setIsPlaying] = useState(false);
+
+  const isVisible = Boolean(currentTrack) && pathname !== '/player';
+  const syncInFlightRef = useRef(false);
+  const peakInFlightRef = useRef(false);
 
   const translateX = useSharedValue(0);
   const translateY = useSharedValue(0);
@@ -35,44 +40,54 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
   const progress = useSharedValue(0);
 
   const sync = useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     try {
       const snap = await audioEngine.getPlaybackSnapshot();
-      setIsPlaying(snap.isPlaying);
+      setIsPlaying((prev) => (prev === snap.isPlaying ? prev : snap.isPlaying));
       const dur = snap.durationMs || currentTrack?.durationMs || 0;
       const ratio = dur > 0 ? Math.max(0, Math.min(1, snap.positionMs / dur)) : 0;
-      progress.value = withTiming(ratio, { duration: 420 });
+      progress.value = withTiming(ratio, { duration: 700 });
     } catch {
       // ignore
+    } finally {
+      syncInFlightRef.current = false;
     }
   }, [currentTrack?.durationMs, progress]);
 
   useEffect(() => {
+    if (!isVisible) return;
     sync();
-    const id = setInterval(sync, 450);
+    const id = setInterval(sync, 750);
     return () => clearInterval(id);
-  }, [sync]);
+  }, [isVisible, sync]);
 
   useEffect(() => {
-    if (!isPlaying || !glass.enabled || !glass.bassGlow) {
+    if (!isVisible || !isPlaying || !glass.enabled || !glass.bassGlow) {
       bassGlow.value = withTiming(0, { duration: 220 });
       return;
     }
     let active = true;
     const id = setInterval(async () => {
+      if (!active || peakInFlightRef.current) return;
+      peakInFlightRef.current = true;
       try {
         const p = await audioEngine.getPeakAndOverload();
         if (!active) return;
         const level = Math.min(1, Math.max(0, Math.max(p.peakL, p.peakR)));
-        bassGlow.value = withTiming(level, { duration: 105 });
+        bassGlow.value = withTiming(level, { duration: 190 });
       } catch {
         // ignore
+      } finally {
+        peakInFlightRef.current = false;
       }
-    }, 110);
+    }, 200);
     return () => {
       active = false;
+      peakInFlightRef.current = false;
       clearInterval(id);
     };
-  }, [isPlaying, bassGlow, glass.enabled, glass.bassGlow]);
+  }, [isVisible, isPlaying, bassGlow, glass.enabled, glass.bassGlow]);
 
   const openPlayer = useCallback(() => {
     hapticTap();
@@ -221,7 +236,6 @@ export const DockedSpotifyMiniPlayer = memo(function DockedSpotifyMiniPlayer() {
               </Pressable>
             </View>
 
-            {/* 2px Glowing Progress Thread */}
             <View
               pointerEvents="none"
               style={[

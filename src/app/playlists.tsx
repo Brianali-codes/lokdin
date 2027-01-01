@@ -33,6 +33,7 @@ import { PlayingEqBadge } from '../components/PlayingEqBadge';
 import { PlaylistMosaicCover } from '../components/PlaylistMosaicCover';
 import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 
@@ -52,6 +53,7 @@ function formatTotalMins(tracks: ScannedTrack[]): string {
 
 export default function PlaylistsTab() {
   const router = useRouter();
+  const glassScroll = useGlassScroll();
   const {
     theme,
     allTracks,
@@ -219,6 +221,8 @@ export default function PlaylistsTab() {
             columnWrapperStyle={styles.gridRow}
             contentContainerStyle={styles.gridContent}
             showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => { if (glassScroll) glassScroll.scrollY.value = e.nativeEvent.contentOffset.y; }}
             initialNumToRender={10}
             maxToRenderPerBatch={8}
             windowSize={7}
@@ -301,6 +305,8 @@ export default function PlaylistsTab() {
           maxToRenderPerBatch={10}
           windowSize={7}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => { if (glassScroll) glassScroll.scrollY.value = e.nativeEvent.contentOffset.y; }}
           contentContainerStyle={styles.detailContent}
           ListHeaderComponent={
             <View style={styles.detailHero}>

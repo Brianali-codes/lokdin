@@ -3,6 +3,8 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { memo } from 'react';
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { useAppearance } from '../theme/appearanceStore';
 
@@ -17,9 +19,9 @@ interface LiquidGlassSurfaceProps {
 }
 
 const INTENSITY_MAP = {
-  subtle: 36,
-  balanced: 68,
-  frosted: 92,
+  subtle: 28,
+  balanced: 54,
+  frosted: 82,
 } as const;
 
 export const LiquidGlassSurface = memo(function LiquidGlassSurface({
@@ -33,43 +35,67 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
 }: LiquidGlassSurfaceProps) {
   const { theme } = useLokdinApp();
   const { glass } = useAppearance();
+  const glassScroll = useGlassScroll();
+  const fallbackScroll = useSharedValue(0);
+  const activeScrollY = glassScroll?.scrollY ?? fallbackScroll;
 
   const blurStrength = intensity ?? INTENSITY_MAP[glass.intensity];
-  const bg = glass.enabled
-    ? backgroundColorOverride ?? theme.glassBg
-    : theme.surface;
-  const useBlur = glass.enabled && Platform.OS !== 'android';
+  const useBlur = glass.enabled;
 
-  // Optical refraction tint shifts subtly between Dark and Light modes
+  // Translucent optical tint lets real GPU backdrop blur shine through
+  const defaultGlassTint = theme.isLight
+    ? 'rgba(255, 255, 255, 0.46)'
+    : 'rgba(18, 20, 26, 0.44)';
+
+  const bg = glass.enabled
+    ? backgroundColorOverride ?? defaultGlassTint
+    : theme.surface;
+
+  // UI-thread scroll-reactive specular light glint (zero JS re-renders)
+  const movingSheenStyle = useAnimatedStyle(() => {
+    const y = activeScrollY.value;
+    const shiftX = Math.sin(y * 0.0085) * 42;
+    const shiftY = Math.cos(y * 0.006) * 8;
+    const opacity = 0.22 + Math.abs(Math.sin(y * 0.011)) * 0.34;
+    return {
+      opacity,
+      transform: [{ translateX: shiftX }, { translateY: shiftY }],
+    };
+  });
+
   const prismColors: [string, string, string, string] = theme.isLight
     ? [
-        'rgba(180, 230, 255, 0.30)',
+        'rgba(175, 228, 255, 0.28)',
         'rgba(255, 255, 255, 0.08)',
         'rgba(255, 255, 255, 0.02)',
-        'rgba(255, 200, 175, 0.22)',
+        'rgba(255, 198, 170, 0.22)',
       ]
     : [
-        'rgba(165, 225, 255, 0.16)',
+        'rgba(155, 220, 255, 0.16)',
         'rgba(255, 255, 255, 0.03)',
         'rgba(255, 255, 255, 0.00)',
-        'rgba(255, 185, 150, 0.11)',
+        'rgba(255, 180, 148, 0.12)',
       ];
 
   const rimBorderColors: [string, string, string] = theme.isLight
     ? [
         'rgba(255, 255, 255, 0.96)',
-        'rgba(255, 255, 255, 0.35)',
-        'rgba(255, 255, 255, 0.72)',
+        'rgba(255, 255, 255, 0.38)',
+        'rgba(255, 255, 255, 0.78)',
       ]
     : [
-        'rgba(255, 255, 255, 0.34)',
-        'rgba(255, 255, 255, 0.07)',
-        'rgba(255, 255, 255, 0.18)',
+        'rgba(255, 255, 255, 0.42)',
+        'rgba(255, 255, 255, 0.09)',
+        'rgba(255, 255, 255, 0.24)',
       ];
 
+  const sheenColors: [string, string, string] = theme.isLight
+    ? ['transparent', 'rgba(255, 255, 255, 0.65)', 'transparent']
+    : ['transparent', 'rgba(255, 255, 255, 0.22)', 'transparent'];
+
   const bottomCaustic = theme.isLight
-    ? 'rgba(255, 255, 255, 0.55)'
-    : 'rgba(255, 255, 255, 0.08)';
+    ? 'rgba(255, 255, 255, 0.58)'
+    : 'rgba(255, 255, 255, 0.11)';
 
   const coreContent = (
     <View
@@ -94,24 +120,40 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
         />
       )}
 
-      {/* Layer 2: Overhead specular reflection (top curved lip) */}
+      {/* Layer 2: Scroll-reactive gliding specular reflection */}
+      {glass.enabled && glass.specularRim && (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.glidingSheenWrap, movingSheenStyle]}
+        >
+          <LinearGradient
+            colors={sheenColors}
+            locations={[0, 0.5, 1]}
+            start={{ x: 0, y: 0.15 }}
+            end={{ x: 1, y: 0.85 }}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
+      )}
+
+      {/* Layer 3: Overhead curved-lip specular highlight */}
       {glass.enabled && glass.specularRim && (
         <LinearGradient
           pointerEvents="none"
-          colors={[theme.glassSpecular, 'rgba(255,255,255,0.03)', 'transparent']}
-          locations={[0, 0.24, 0.56]}
+          colors={[theme.glassSpecular, 'rgba(255,255,255,0.04)', 'transparent']}
+          locations={[0, 0.22, 0.54]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
           style={[StyleSheet.absoluteFill, { borderRadius: Math.max(0, radius - 1) }]}
         />
       )}
 
-      {/* Layer 3: Subtle bottom inner caustic bounce */}
+      {/* Layer 4: Subtle bottom inner caustic bounce */}
       {glass.enabled && glass.specularRim && (
         <LinearGradient
           pointerEvents="none"
           colors={['transparent', bottomCaustic]}
-          locations={[0.78, 1]}
+          locations={[0.76, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
           style={[StyleSheet.absoluteFill, { borderRadius: Math.max(0, radius - 1) }]}
@@ -122,39 +164,42 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
     </View>
   );
 
-  // Outer 1px refractive bevel ring wraps the clipped blur surface
-  const framed = glass.enabled && glass.specularRim ? (
-    <LinearGradient
-      colors={rimBorderColors}
-      locations={[0, 0.5, 1]}
-      start={{ x: 0.15, y: 0 }}
-      end={{ x: 0.85, y: 1 }}
-      style={[styles.bevelRing, { borderRadius: radius }]}
+  const blurInner = useBlur ? (
+    <BlurView
+      intensity={blurStrength}
+      tint={theme.isLight ? 'light' : 'dark'}
+      experimentalBlurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
+      style={[styles.clip, { borderRadius: Math.max(0, radius - 1) }]}
     >
-      {useBlur ? (
-        <BlurView
-          intensity={blurStrength}
-          tint={theme.isLight ? 'light' : 'dark'}
-          style={[styles.clip, { borderRadius: Math.max(0, radius - 1) }]}
-        >
-          {coreContent}
-        </BlurView>
-      ) : (
-        <View style={[styles.clip, { borderRadius: Math.max(0, radius - 1) }]}>
-          {coreContent}
-        </View>
-      )}
-    </LinearGradient>
+      {coreContent}
+    </BlurView>
   ) : (
-    <View
-      style={[
-        styles.flatFrame,
-        { borderRadius: radius, borderColor: theme.border },
-      ]}
-    >
+    <View style={[styles.clip, { borderRadius: Math.max(0, radius - 1) }]}>
       {coreContent}
     </View>
   );
+
+  const framed =
+    glass.enabled && glass.specularRim ? (
+      <LinearGradient
+        colors={rimBorderColors}
+        locations={[0, 0.5, 1]}
+        start={{ x: 0.15, y: 0 }}
+        end={{ x: 0.85, y: 1 }}
+        style={[styles.bevelRing, { borderRadius: radius }]}
+      >
+        {blurInner}
+      </LinearGradient>
+    ) : (
+      <View
+        style={[
+          styles.flatFrame,
+          { borderRadius: radius, borderColor: theme.border },
+        ]}
+      >
+        {coreContent}
+      </View>
+    );
 
   return (
     <View
@@ -163,7 +208,7 @@ export const LiquidGlassSurface = memo(function LiquidGlassSurface({
         {
           borderRadius: radius,
           shadowColor: theme.isLight ? '#0F172A' : '#000000',
-          shadowOpacity: theme.isLight ? 0.13 : 0.48,
+          shadowOpacity: theme.isLight ? 0.14 : 0.48,
         },
         style,
       ]}
@@ -192,5 +237,12 @@ const styles = StyleSheet.create({
   },
   inner: {
     overflow: 'hidden',
+  },
+  glidingSheenWrap: {
+    position: 'absolute',
+    top: -12,
+    bottom: -12,
+    left: -50,
+    right: -50,
   },
 });

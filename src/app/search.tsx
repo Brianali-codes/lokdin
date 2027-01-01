@@ -38,6 +38,7 @@ import { PlayingEqBadge } from '../components/PlayingEqBadge';
 import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
 import { TrackActionSheet } from '../components/TrackActionSheet';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 
@@ -129,6 +130,7 @@ function mockToScannedTrack(m: (typeof MOCK_TRACKS)[number]): ScannedTrack {
 
 export default function LokdinSearchScreen() {
   const router = useRouter();
+  const glassScroll = useGlassScroll();
   const {
     theme,
     allTracks,
@@ -346,6 +348,8 @@ export default function LokdinSearchScreen() {
         <ScrollView
           contentContainerStyle={styles.browseContent}
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => { if (glassScroll) glassScroll.scrollY.value = e.nativeEvent.contentOffset.y; }}
           keyboardShouldPersistTaps="handled"
         >
           {recentSearches.length > 0 && (
@@ -435,6 +439,8 @@ export default function LokdinSearchScreen() {
           windowSize={7}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => { if (glassScroll) glassScroll.scrollY.value = e.nativeEvent.contentOffset.y; }}
           contentContainerStyle={{ paddingBottom: 170 }}
           ListHeaderComponent={
             topResult ? (

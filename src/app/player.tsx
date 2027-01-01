@@ -3,7 +3,7 @@ import type BottomSheet from '@gorhom/bottom-sheet';
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, usePathname, useRouter } from 'expo-router';
 import {
   Activity,
   ChevronDown,
@@ -299,6 +299,8 @@ const WaveformScrubber = memo(function WaveformScrubber({
 
 export default function LokdinPlayerScreen() {
   const router = useRouter();
+  const isFocused = usePathname() === '/player';
+  const syncInFlightRef = useRef(false);
   const insets = useSafeAreaInsets();
   const {
     theme: baseTheme,
@@ -372,7 +374,7 @@ export default function LokdinPlayerScreen() {
 
   // Live audio-synced spectrum & bass energy (runs only when needed on Player screen)
   const needsAudioSync =
-    viewMode === 'player' &&
+    isFocused && viewMode === 'player' &&
     (playerStyle.visualizerMode !== 'off' || playerStyle.bassPulse);
   const audioFrame = useSyncedAudioLevels(
     needsAudioSync,
@@ -491,12 +493,11 @@ export default function LokdinPlayerScreen() {
   }, [currentTrack?.uri, currentTrack?.artworkUri]);
 
   const syncState = useCallback(async () => {
-    const [pb, info] = await Promise.all([
-      audioEngine.getPlaybackSnapshot(),
-      audioEngine.getAudioInfo(),
-    ]);
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    try {
+    const pb = await audioEngine.getPlaybackSnapshot();
     setPlayback(pb);
-    setAudioInfo(info);
 
     if (queue.length > 0 && pb.currentIndex >= 0 && pb.currentIndex < queue.length) {
       const active = queue[pb.currentIndex];
@@ -527,13 +528,15 @@ export default function LokdinPlayerScreen() {
         await audioEngine.skipNext();
       }
     }
+    } finally { syncInFlightRef.current = false; }
   }, [queue, currentTrack, setCurrentTrack, trackTrims, repeatMode]);
 
   useEffect(() => {
     syncState();
-    const id = setInterval(syncState, 250);
+    const id = setInterval(syncState, isFocused ? 350 : 1800);
     return () => clearInterval(id);
-  }, [syncState]);
+  }, [syncState, isFocused]);
+  useEffect(() => { if (!isFocused) return; audioEngine.getAudioInfo().then(setAudioInfo).catch(() => {}); const id = setInterval(() => { audioEngine.getAudioInfo().then(setAudioInfo).catch(() => {}); }, 4000); return () => clearInterval(id); }, [isFocused, currentTrack?.id]);
 
   useEffect(() => {
     if (sleepRemainingSec === null) return;
@@ -596,12 +599,13 @@ export default function LokdinPlayerScreen() {
     audioEngine.setShuffleEnabled?.(shuffleOn);
   }, [shuffleOn]);
   useEffect(() => {
+    if (!isFocused) return;
     const id = setInterval(async () => {
       const uri = await audioEngine.consumeFavoriteToggle?.();
       if (uri && currentTrack) toggleFavorite(currentTrack.id);
     }, 600);
     return () => clearInterval(id);
-  }, [currentTrack, toggleFavorite]);
+  }, [isFocused, currentTrack, toggleFavorite]);
 
   const activeDurationMs = playback.durationMs || currentTrack?.durationMs || 0;
   const progressRatio = activeDurationMs > 0 ? playback.positionMs / activeDurationMs : 0;
@@ -656,7 +660,8 @@ export default function LokdinPlayerScreen() {
     hapticTap();
     await audioEngine.skipPrevious();
     await syncState();
-  }, [syncState]);
+  }, [syncState, isFocused]);
+  useEffect(() => { if (!isFocused) return; audioEngine.getAudioInfo().then(setAudioInfo).catch(() => {}); const id = setInterval(() => { audioEngine.getAudioInfo().then(setAudioInfo).catch(() => {}); }, 4000); return () => clearInterval(id); }, [isFocused, currentTrack?.id]);
 
   const handleSeekRatio = useCallback(
     async (r: number) => {
@@ -779,7 +784,7 @@ export default function LokdinPlayerScreen() {
     ? ['transparent', `${theme.bg}BF`, theme.bg]
     : ['transparent', `${theme.bg}BA`, theme.bg];
 
-  const isFullBleed = viewMode === 'player' && playerStyle.artworkStyle === 'dissolve';
+  const isFullBleed = isFocused && viewMode === 'player' && playerStyle.artworkStyle === 'dissolve';
   const handleBarColor = isFullBleed
     ? 'rgba(255,255,255,0.58)'
     : isLight
@@ -788,7 +793,7 @@ export default function LokdinPlayerScreen() {
   const playingFromColor = isFullBleed ? '#FFFFFF' : theme.textMuted;
 
   const showLinearVisualizer =
-    viewMode === 'player' &&
+    isFocused && viewMode === 'player' &&
     playerStyle.visualizerMode !== 'off' &&
     playerStyle.visualizerMode !== 'ring';
 
@@ -880,7 +885,7 @@ export default function LokdinPlayerScreen() {
         <GestureDetector gesture={dragDismissGesture}>
           <Pressable onPress={minimizePlayer} style={styles.handleHit}>
             <View style={[styles.dragHandle, { backgroundColor: handleBarColor }]} />
-            {viewMode === 'player' && (
+            {isFocused && viewMode === 'player' && (
               <Text style={[styles.playingFromText, { color: playingFromColor }]}>
                 Playing from Library
               </Text>
@@ -944,7 +949,7 @@ export default function LokdinPlayerScreen() {
 
         {toast && <Text style={[styles.toastText, { color: theme.accent }]}>{toast}</Text>}
 
-        {viewMode === 'player' && (
+        {isFocused && viewMode === 'player' && (
           <View style={{ flex: 1, justifyContent: 'flex-end', gap: 10 }}>
             {/* 5 CUSTOMIZABLE ARTWORK STAGES */}
             <PlayerArtworkStage

@@ -31,6 +31,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { DockedSpotifyMiniPlayer } from '../components/MiniPlayerBar';
 import { MOTION, SpringPressable } from '../components/MotionPrimitives';
+import { GlassScrollProvider } from '../context/GlassScrollContext';
 import { LokdinAppProvider, useLokdinApp } from '../context/LokdinAppContext';
 import { installGlobalMontserrat } from '../theme/typography';
 import { hapticTap } from '../utils/haptics';
@@ -258,8 +259,10 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <LokdinAppProvider>
+          <GlassScrollProvider>
         <LokdinTabs />
-      </LokdinAppProvider>
+                </GlassScrollProvider>
+        </LokdinAppProvider>
     </GestureHandlerRootView>
   );
 }
