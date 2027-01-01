@@ -50,6 +50,9 @@ import type {
 } from '../audio/engineContract';
 import { createDefaultDspState, DEFAULT_GRAPHIC_FREQS } from '../audio/persistence';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { StudioEqFader } from "../components/StudioEqFader";
+import { TactileRotaryKnob } from "../components/TactileRotaryKnob";
+import { HardwareKnobRack } from "../components/HardwareKnobRack";
 import { useLokdinApp } from '../context/LokdinAppContext';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 
@@ -226,96 +229,7 @@ const GlassSlider = memo(function GlassSlider({
 });
 
 /** Smooth touch-draggable vertical EQ band fader */
-const VerticalEqBand = memo(function VerticalEqBand({
-  label,
-  gainDb,
-  accent,
-  trackColor,
-  textColor,
-  mutedColor,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  gainDb: number;
-  accent: string;
-  trackColor: string;
-  textColor: string;
-  mutedColor: string;
-  disabled: boolean;
-  onChange: (db: number) => void;
-}) {
-  const TRACK_H = 128;
-  const ratio = clamp((gainDb + 15) / 30, 0, 1);
-
-  const commitY = useCallback(
-    (y: number) => {
-      if (disabled) return;
-      const r = 1 - clamp(y / TRACK_H, 0, 1);
-      const db = Math.round((r * 30 - 15) * 2) / 2;
-      onChange(clamp(db, -15, 15));
-    },
-    [disabled, onChange]
-  );
-
-  const gesture = useMemo(() => {
-    const pan = Gesture.Pan()
-      .activeOffsetY([-4, 4])
-      .runOnJS(true)
-      .onBegin((e) => {
-        hapticSnap();
-        commitY(e.y);
-      })
-      .onUpdate((e) => commitY(e.y));
-
-    const tap = Gesture.Tap()
-      .runOnJS(true)
-      .onEnd((e) => {
-        hapticSnap();
-        commitY(e.y);
-      });
-
-    return Gesture.Race(pan, tap);
-  }, [commitY]);
-
-  const fillHeight = Math.abs(gainDb / 15) * (TRACK_H / 2);
-  const fillTop = gainDb >= 0 ? TRACK_H / 2 - fillHeight : TRACK_H / 2;
-  const thumbTop = (1 - ratio) * (TRACK_H - 14);
-
-  return (
-    <View style={[styles.vBandCol, disabled && { opacity: 0.45 }]}>
-      <Text style={[styles.vBandDb, { color: gainDb !== 0 ? accent : mutedColor }]}>
-        {gainDb > 0 ? `+${gainDb.toFixed(1)}` : gainDb.toFixed(1)}
-      </Text>
-
-      <GestureDetector gesture={gesture}>
-        <View style={[styles.vBandHit, { height: TRACK_H }]}>
-          <View style={[styles.vBandTrack, { backgroundColor: trackColor }]}>
-            <View style={styles.vBandZeroLine} />
-            <View
-              style={[
-                styles.vBandFill,
-                {
-                  top: fillTop,
-                  height: Math.max(2, fillHeight),
-                  backgroundColor: accent,
-                },
-              ]}
-            />
-          </View>
-          <View
-            style={[
-              styles.vBandThumb,
-              { top: thumbTop, backgroundColor: accent },
-            ]}
-          />
-        </View>
-      </GestureDetector>
-
-      <Text style={[styles.vBandFreq, { color: textColor }]}>{label}</Text>
-    </View>
-  );
-});
+const VerticalEqBand = memo(function VerticalEqBand({ label, gainDb, accent, textColor, mutedColor, disabled, onChange }: { label: string; gainDb: number; accent: string; trackColor: string; textColor: string; mutedColor: string; disabled: boolean; onChange: (db: number) => void; }) { return (<View style={{ opacity: disabled ? 0.45 : 1 }} pointerEvents={disabled ? "none" : "auto"}><StudioEqFader freqLabel={label} gainDb={gainDb} accent={accent} textColor={textColor} mutedColor={mutedColor} isLight={textColor !== "#FFFFFF" && textColor !== "#F8FAFC"} onChange={onChange} /></View>); });
 
 /** Live SVG Frequency Response Curve across 20Hz - 20kHz */
 const EqCurveDisplay = memo(function EqCurveDisplay({
@@ -993,7 +907,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>Gain Stage & Limiter</Text>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="Preamp"
               valueLabel={`${dsp.preampDb > 0 ? '+' : ''}${dsp.preampDb.toFixed(1)} dB`}
               value={dsp.preampDb}
@@ -1001,16 +916,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={15}
               step={0.5}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(v) => {
                 audioEngine.setPreampDb(v);
                 updateDsp((p) => ({ ...p, preampDb: v }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Digital Headroom"
               valueLabel={`${dsp.headroomDb.toFixed(1)} dB`}
               value={dsp.headroomDb}
@@ -1018,16 +931,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={0}
               step={0.5}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(v) => {
                 audioEngine.setHeadroomDb(v);
                 updateDsp((p) => ({ ...p, headroomDb: v }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="ReplayGain Offset"
               valueLabel={`${replayGainDb > 0 ? '+' : ''}${replayGainDb.toFixed(1)} dB`}
               value={replayGainDb}
@@ -1035,14 +946,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={12}
               step={0.5}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(v) => {
                 setReplayGainDb(v);
                 audioEngine.setReplayGainDb(v);
               }}
-            />
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
 
             <View style={styles.switchRow}>
               <View style={{ flex: 1, paddingRight: 10 }}>
@@ -1208,7 +1119,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                   })}
                 </View>
 
-                <GlassSlider
+                <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
                   label="Frequency"
                   valueLabel={`${Math.round(activeParamBand.freqHz)} Hz`}
                   value={Math.log10(clamp(activeParamBand.freqHz, 20, 20000))}
@@ -1216,7 +1128,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                   max={Math.log10(20000)}
                   step={0.01}
                   accent={theme.accent}
-                  trackColor={theme.knobTrack}
                   textColor={theme.text}
                   mutedColor={theme.textMuted}
                   onChange={(logF) =>
@@ -1224,9 +1135,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                       freqHz: Math.round(Math.pow(10, logF)),
                     })
                   }
-                />
-
-                <GlassSlider
+                 isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
                   label="Gain"
                   valueLabel={`${activeParamBand.gainDb > 0 ? '+' : ''}${activeParamBand.gainDb.toFixed(1)} dB`}
                   value={activeParamBand.gainDb}
@@ -1234,13 +1144,11 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                   max={15}
                   step={0.5}
                   accent={theme.accent}
-                  trackColor={theme.knobTrack}
                   textColor={theme.text}
                   mutedColor={theme.textMuted}
                   onChange={(g) => patchParamBand(activeParamBand.index, { gainDb: g })}
-                />
-
-                <GlassSlider
+                 bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
                   label="Q Factor (Bandwidth)"
                   valueLabel={activeParamBand.q.toFixed(2)}
                   value={activeParamBand.q}
@@ -1248,11 +1156,11 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                   max={10}
                   step={0.05}
                   accent={theme.accent}
-                  trackColor={theme.knobTrack}
                   textColor={theme.text}
                   mutedColor={theme.textMuted}
                   onChange={(q) => patchParamBand(activeParamBand.index, { q })}
-                />
+                 isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
               </>
             )}
           </LiquidGlassSurface>
@@ -1268,7 +1176,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>Tone & Loudness</Text>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label={`Bass Shelf (${Math.round(dsp.bassTone.freqHz)} Hz)`}
               valueLabel={`${dsp.bassTone.gainDb > 0 ? '+' : ''}${dsp.bassTone.gainDb.toFixed(1)} dB`}
               value={dsp.bassTone.gainDb}
@@ -1276,7 +1185,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={12}
               step={0.5}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(g) => {
@@ -1284,9 +1192,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setToneBass(next);
                 updateDsp((p) => ({ ...p, bassTone: next }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label={`Treble Shelf (${formatFreq(dsp.trebleTone.freqHz)}Hz)`}
               valueLabel={`${dsp.trebleTone.gainDb > 0 ? '+' : ''}${dsp.trebleTone.gainDb.toFixed(1)} dB`}
               value={dsp.trebleTone.gainDb}
@@ -1294,7 +1201,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={12}
               step={0.5}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(g) => {
@@ -1302,9 +1208,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setToneTreble(next);
                 updateDsp((p) => ({ ...p, trebleTone: next }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Fletcher-Munson Loudness"
               valueLabel={`${Math.round(dsp.loudness * 100)}%`}
               value={dsp.loudness}
@@ -1312,14 +1217,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(v) => {
                 audioEngine.setLoudness(v);
                 updateDsp((p) => ({ ...p, loudness: v }));
               }}
-            />
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
           </LiquidGlassSurface>
 
           {/* Sub-Bass Harmonic Synthesizer */}
@@ -1329,7 +1234,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               <Text style={[styles.cardTitle, { color: theme.text }]}>Sub-Bass Synthesizer</Text>
             </View>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="Harmonic Drive"
               valueLabel={`${Math.round(dsp.subBass.drive * 100)}%`}
               value={dsp.subBass.drive}
@@ -1337,7 +1243,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(drive) => {
@@ -1345,9 +1250,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setSubBassSynth(next);
                 updateDsp((p) => ({ ...p, subBass: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Sub Mix"
               valueLabel={`${Math.round(dsp.subBass.subMix * 100)}%`}
               value={dsp.subBass.subMix}
@@ -1355,7 +1259,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(subMix) => {
@@ -1363,9 +1266,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setSubBassSynth(next);
                 updateDsp((p) => ({ ...p, subBass: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Cutoff Frequency"
               valueLabel={`${Math.round(dsp.subBass.cutoffHz)} Hz`}
               value={dsp.subBass.cutoffHz}
@@ -1373,7 +1275,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={140}
               step={1}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(cutoffHz) => {
@@ -1381,7 +1282,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setSubBassSynth(next);
                 updateDsp((p) => ({ ...p, subBass: next }));
               }}
-            />
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
           </LiquidGlassSurface>
 
           {/* Analog Colorizer */}
@@ -1391,7 +1293,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               <Text style={[styles.cardTitle, { color: theme.text }]}>Analog Colorizer</Text>
             </View>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="Tube Warmth"
               valueLabel={`${Math.round(dsp.analogColor.tubeDrive * 100)}%`}
               value={dsp.analogColor.tubeDrive}
@@ -1399,7 +1302,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(tubeDrive) => {
@@ -1407,9 +1309,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setAnalogColor(next);
                 updateDsp((p) => ({ ...p, analogColor: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Tape Saturation"
               valueLabel={`${Math.round(dsp.analogColor.tapeDrive * 100)}%`}
               value={dsp.analogColor.tapeDrive}
@@ -1417,7 +1318,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(tapeDrive) => {
@@ -1425,9 +1325,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setAnalogColor(next);
                 updateDsp((p) => ({ ...p, analogColor: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Air Exciter"
               valueLabel={`${Math.round(dsp.analogColor.exciterMix * 100)}%`}
               value={dsp.analogColor.exciterMix}
@@ -1435,7 +1334,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(exciterMix) => {
@@ -1443,7 +1341,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setAnalogColor(next);
                 updateDsp((p) => ({ ...p, analogColor: next }));
               }}
-            />
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
           </LiquidGlassSurface>
 
           {/* 3-Band Multiband Compressor */}
@@ -1455,7 +1354,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               </Text>
             </View>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="Parallel Mix"
               valueLabel={`${Math.round(dsp.multibandComp.mix * 100)}%`}
               value={dsp.multibandComp.mix}
@@ -1463,7 +1363,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(mix) => {
@@ -1471,9 +1370,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Ratio"
               valueLabel={`${dsp.multibandComp.ratio.toFixed(1)}:1`}
               value={dsp.multibandComp.ratio}
@@ -1481,7 +1379,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={12}
               step={0.2}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(ratio) => {
@@ -1489,9 +1386,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Makeup Gain"
               valueLabel={`${dsp.multibandComp.makeupDb > 0 ? '+' : ''}${dsp.multibandComp.makeupDb.toFixed(1)} dB`}
               value={dsp.multibandComp.makeupDb}
@@ -1499,7 +1395,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={12}
               step={0.5}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(makeupDb) => {
@@ -1507,9 +1402,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Low Threshold"
               valueLabel={`${Math.round(dsp.multibandComp.lowThreshDb)} dB`}
               value={dsp.multibandComp.lowThreshDb}
@@ -1517,7 +1411,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={0}
               step={1}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(lowThreshDb) => {
@@ -1525,9 +1418,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Mid Threshold"
               valueLabel={`${Math.round(dsp.multibandComp.midThreshDb)} dB`}
               value={dsp.multibandComp.midThreshDb}
@@ -1535,7 +1427,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={0}
               step={1}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(midThreshDb) => {
@@ -1543,9 +1434,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="High Threshold"
               valueLabel={`${Math.round(dsp.multibandComp.highThreshDb)} dB`}
               value={dsp.multibandComp.highThreshDb}
@@ -1553,7 +1443,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={0}
               step={1}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(highThreshDb) => {
@@ -1561,7 +1450,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setMultibandComp(next);
                 updateDsp((p) => ({ ...p, multibandComp: next }));
               }}
-            />
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
           </LiquidGlassSurface>
         </ScrollView>
       )}
@@ -1574,7 +1464,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>Stereo Field & Spatial FX</Text>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="StereoX Width"
               valueLabel={`${Math.round(dsp.stereoX * 100)}%`}
               value={dsp.stereoX}
@@ -1582,16 +1473,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={2.5}
               step={0.05}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(stereoX) => {
                 audioEngine.setStereoX(stereoX);
                 updateDsp((p) => ({ ...p, stereoX }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="L / R Balance"
               valueLabel={
                 Math.abs(dsp.balance) < 0.03
@@ -1605,16 +1494,14 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(balance) => {
                 audioEngine.setBalance(balance);
                 updateDsp((p) => ({ ...p, balance }));
               }}
-            />
-
-            <GlassSlider
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="BS2B Headphone Crossfeed"
               valueLabel={`${Math.round(dsp.spatialFx.crossfeedAmount * 100)}%`}
               value={dsp.spatialFx.crossfeedAmount}
@@ -1622,7 +1509,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(crossfeedAmount) => {
@@ -1630,9 +1516,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setSpatialFx(next);
                 updateDsp((p) => ({ ...p, spatialFx: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Haas Delay"
               valueLabel={`${dsp.spatialFx.haasMs > 0 ? '+' : ''}${dsp.spatialFx.haasMs.toFixed(1)} ms`}
               value={dsp.spatialFx.haasMs}
@@ -1640,7 +1525,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={30}
               step={0.5}
               accent={theme.accentSecondary}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(haasMs) => {
@@ -1648,7 +1532,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setSpatialFx(next);
                 updateDsp((p) => ({ ...p, spatialFx: next }));
               }}
-            />
+             bipolar isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
 
             <View style={styles.switchRow}>
               <Text style={[styles.rowTitle, { color: theme.text }]}>Mono Downmix</Text>
@@ -1759,7 +1644,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               ))}
             </View>
 
-            <GlassSlider
+            <HardwareKnobRack isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} accent={theme.accent} textColor={theme.text} mutedColor={theme.textMuted}>
+<TactileRotaryKnob
               label="Room Size"
               valueLabel={`${Math.round(dsp.reverb.roomSize * 100)}%`}
               value={dsp.reverb.roomSize}
@@ -1767,7 +1653,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(roomSize) => {
@@ -1775,9 +1660,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setReverb(next);
                 updateDsp((p) => ({ ...p, reverb: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Wet Mix"
               valueLabel={`${Math.round(dsp.reverb.wetMix * 100)}%`}
               value={dsp.reverb.wetMix}
@@ -1785,7 +1669,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(wetMix) => {
@@ -1793,9 +1676,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setReverb(next);
                 updateDsp((p) => ({ ...p, reverb: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Damping"
               valueLabel={`${Math.round(dsp.reverb.damping * 100)}%`}
               value={dsp.reverb.damping}
@@ -1803,7 +1685,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(damping) => {
@@ -1811,9 +1692,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setReverb(next);
                 updateDsp((p) => ({ ...p, reverb: next }));
               }}
-            />
-
-            <GlassSlider
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+<TactileRotaryKnob
               label="Stereo Width"
               valueLabel={`${Math.round(dsp.reverb.width * 100)}%`}
               value={dsp.reverb.width}
@@ -1821,7 +1701,6 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
               max={1}
               step={0.02}
               accent={theme.accent}
-              trackColor={theme.knobTrack}
               textColor={theme.text}
               mutedColor={theme.textMuted}
               onChange={(width) => {
@@ -1829,7 +1708,8 @@ export default function DspRackScreen(_props: DspRackScreenProps) {
                 audioEngine.setReverb(next);
                 updateDsp((p) => ({ ...p, reverb: next }));
               }}
-            />
+             isLight={theme.text !== "#FFFFFF" && theme.text !== "#F8FAFC"} />
+</HardwareKnobRack>
           </LiquidGlassSurface>
         </ScrollView>
       )}

@@ -47,10 +47,11 @@ import { MOTION, SpringPressable } from '../components/MotionPrimitives';
 import { ONBOARDING_FLAG_FILE, OnboardingModal } from '../components/OnboardingModal';
 import { PlayingEqBadge } from '../components/PlayingEqBadge';
 import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
-import { GeometricTrackArtwork } from '../components/GeometricTrackArtwork';
+import { VinylSleeveArtwork } from '../components/VinylSleeveArtwork';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
+import { useHomeLayout } from "../theme/homeLayoutStore";
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 import {
   checkForAppUpdate,
@@ -135,6 +136,7 @@ export default function LokdinHomeScreen() {
     toggleFavorite,
     trackMeta,
   } = useLokdinApp();
+  const { sections: homeSections } = useHomeLayout();
 
   const [activePill, setActivePill] = useState<HomePill>('all');
   const [chameleonUri, setChameleonUri] = useState<string | null>(
@@ -510,7 +512,8 @@ export default function LokdinHomeScreen() {
         )}
 
         {/* COMPACT 2x2 JUMP BACK IN (Borderless Tonal Tiles) */}
-        {jumpBackTracks.length > 0 && (
+        {homeSections.filter((s) => s.enabled).map((sec) => {
+          if (sec.id === "jumpBack") return <View key="jumpBack">{jumpBackTracks.length > 0 && (
           <OrganicSection delay={30}>
             <View style={styles.quickGrid}>
               {jumpBackTracks.map((track, idx) => {
@@ -562,8 +565,8 @@ export default function LokdinHomeScreen() {
           </OrganicSection>
         )}
 
-        {/* 1. NEW SONGS / ACTIVE SPOTLIGHT */}
-        <OrganicSection delay={70}>
+        {/* 1. NEW SONGS / ACTIVE SPOTLIGHT */}</View>;
+          if (sec.id === "spotlight") return <View key="spotlight"><OrganicSection delay={70}>
           <Text
             style={[
               styles.sectionTitle,
@@ -588,7 +591,7 @@ export default function LokdinHomeScreen() {
                 }}
                 style={styles.portraitCard}
               >
-                <GeometricTrackArtwork uri={track.uri} artworkUri={track.artworkUri} size={HERO_CARD_W} shapeIndex={idx} theme={theme} />
+                <VinylSleeveArtwork uri={track.uri} artworkUri={track.artworkUri} size={HERO_CARD_W} isActive={currentTrack?.id === track.id} theme={theme} />
                 <LinearGradient
                   pointerEvents="none"
                   colors={['transparent', 'rgba(6,8,10,0.42)', 'rgba(6,8,10,0.92)']}
@@ -613,8 +616,8 @@ export default function LokdinHomeScreen() {
           </ScrollView>
         </OrganicSection>
 
-        {/* 2. FAVORITES */}
-        {activePill !== 'favorites' && (
+        {/* 2. FAVORITES */}</View>;
+          if (sec.id === "favorites") return <View key="favorites">{activePill !== 'favorites' && (
           <OrganicSection delay={110}>
             <View style={styles.sectionHeaderSpread}>
               <Text
@@ -680,8 +683,8 @@ export default function LokdinHomeScreen() {
           </OrganicSection>
         )}
 
-        {/* 3. ALBUMS */}
-        <OrganicSection delay={150}>
+        {/* 3. ALBUMS */}</View>;
+          if (sec.id === "albums") return <View key="albums"><OrganicSection delay={150}>
           <View style={styles.sectionHeaderSpread}>
             <Text
               style={[
@@ -736,8 +739,8 @@ export default function LokdinHomeScreen() {
           </ScrollView>
         </OrganicSection>
 
-        {/* 4. ARTISTS */}
-        <OrganicSection delay={190}>
+        {/* 4. ARTISTS */}</View>;
+          if (sec.id === "artists") return <View key="artists"><OrganicSection delay={190}>
           <Text
             style={[
               styles.sectionTitle,
@@ -776,8 +779,8 @@ export default function LokdinHomeScreen() {
           </ScrollView>
         </OrganicSection>
 
-        {/* 5. QUICK PICKS */}
-        <OrganicSection delay={220}>
+        {/* 5. QUICK PICKS */}</View>;
+          if (sec.id === "quickPicks") return <View key="quickPicks"><OrganicSection delay={220}>
           <Text
             style={[
               styles.sectionTitle,
@@ -858,7 +861,9 @@ export default function LokdinHomeScreen() {
               </View>
             ))}
           </ScrollView>
-        </OrganicSection>
+        </OrganicSection></View>;
+          return null;
+        })}
       </Animated.ScrollView>
 
       <BitChordContextMenu

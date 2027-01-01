@@ -9,18 +9,20 @@ import {
   Disc3,
   Download,
   Gauge,
+  HardDrive,
+  Home,
   MessageSquareQuote,
   Moon,
+  Palette,
   Radio,
   RefreshCw,
   Save,
-  Settings,
   Sliders,
   SlidersHorizontal,
   Sparkles,
   Sun,
   TrendingUp,
-  Waves
+  Waves,
 } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -44,6 +46,7 @@ import type {
 } from '../audio/engineContract';
 import { formatDurationMs, type LrcLine, parseLrc } from '../audio/libraryUtils';
 import { formatListeningReceipt } from '../audio/lokdinIdentity';
+import { HomeScreenCustomizerCard } from '../components/HomeScreenCustomizerCard';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { OnboardingModal } from '../components/OnboardingModal';
 import { useLokdinApp } from '../context/LokdinAppContext';
@@ -68,6 +71,83 @@ interface LyricsAndToolsScreenProps {
   trackTitle?: string;
   theme?: Partial<DspThemeTokens>;
 }
+
+type CategoryId =
+  | 'appearance'
+  | 'home'
+  | 'audio'
+  | 'library'
+  | 'speed'
+  | 'lyrics'
+  | 'overview'
+  | 'updates';
+
+const CATEGORIES: {
+  id: CategoryId;
+  title: string;
+  subtitle: string;
+  Icon: typeof Palette;
+}[] = [
+  {
+    id: 'appearance',
+    title: 'Appearance & Glass',
+    subtitle: 'Color mode, themes, frost & rim glow',
+    Icon: Palette,
+  },
+  {
+    id: 'home',
+    title: 'Home Screen',
+    subtitle: 'Show, hide & reorder Home sections',
+    Icon: Home,
+  },
+  {
+    id: 'audio',
+    title: 'Audio & Engine',
+    subtitle: '64-bit EQ, output API, crossfade & playback',
+    Icon: SlidersHorizontal,
+  },
+  {
+    id: 'library',
+    title: 'Library, Tags & Radio',
+    subtitle: 'Edit song info, internet radio & backup',
+    Icon: HardDrive,
+  },
+  {
+    id: 'speed',
+    title: 'Speed, Loop & BPM',
+    subtitle: 'Playback speed, pitch, A-B repeat & beat counter',
+    Icon: Gauge,
+  },
+  {
+    id: 'lyrics',
+    title: 'Synced Lyrics',
+    subtitle: 'Offline .lrc viewer & online lyrics finder',
+    Icon: MessageSquareQuote,
+  },
+  {
+    id: 'overview',
+    title: 'Listening Stats',
+    subtitle: 'Library explored, auto-volume, skip heatmap & receipt',
+    Icon: TrendingUp,
+  },
+  {
+    id: 'updates',
+    title: 'Updates & Setup',
+    subtitle: 'GitHub APK releases, All Files Access & wizard',
+    Icon: RefreshCw,
+  },
+];
+
+const CATEGORY_TITLES: Record<CategoryId, string> = {
+  appearance: 'Appearance & Glass',
+  home: 'Home Screen',
+  audio: 'Audio & Engine',
+  library: 'Library & Radio',
+  speed: 'Speed & Loop',
+  lyrics: 'Synced Lyrics',
+  overview: 'Listening Stats',
+  updates: 'Updates & Setup',
+};
 
 const SPEED_STEPS = [0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 2.0];
 const CROSSFADE_SECONDS = [0, 2, 4, 6, 8, 12];
@@ -102,7 +182,14 @@ const BentoProgressRing = memo(function BentoProgressRing({
   return (
     <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
       <Svg width={size} height={size}>
-        <Circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={trackColor} strokeWidth={strokeW} />
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={trackColor}
+          strokeWidth={strokeW}
+        />
         <Circle
           cx={size / 2}
           cy={size / 2}
@@ -152,7 +239,7 @@ export default function LyricsAndToolsScreen({
 
   const { colorMode, setColorMode, glass, updateGlass } = useAppearance();
 
-  const [tab, setTab] = useState<'settings' | 'overview' | 'lyrics' | 'speed'>('settings');
+  const [activeCategory, setActiveCategory] = useState<CategoryId | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
 
@@ -263,7 +350,11 @@ export default function LyricsAndToolsScreen({
       const raw = data.syncedLyrics || data.plainLyrics || '';
       if (raw) {
         setRawLyricsText(raw);
-        setLyrics(parseLrc(raw)); if(currentTrack){const sid=(currentTrack.id||currentTrack.title).replace(/[^a-zA-Z0-9_-]/g,"_");audioEngine.writeAppFile("lrc_"+sid+".lrc",raw).catch(()=>{});}
+        setLyrics(parseLrc(raw));
+        if (currentTrack) {
+          const sid = (currentTrack.id || currentTrack.title).replace(/[^a-zA-Z0-9_-]/g, '_');
+          audioEngine.writeAppFile('lrc_' + sid + '.lrc', raw).catch(() => {});
+        }
         setLyricSource('online');
       }
     } catch {
@@ -271,7 +362,7 @@ export default function LyricsAndToolsScreen({
     } finally {
       setLoadingLyrics(false);
     }
-  }, [currentTrack?.title, currentTrack?.artist, flash]);
+  }, [currentTrack, flash]);
 
   const handleSaveLrcToDisk = useCallback(async () => {
     if (!currentTrack?.path || !rawLyricsText) return;
@@ -347,7 +438,7 @@ export default function LyricsAndToolsScreen({
   }, [pointA, pointB]);
 
   useEffect(() => {
-    if (tab !== 'settings') return;
+    if (activeCategory !== 'audio') return;
     let active = true;
     const refreshBt = () => {
       audioEngine
@@ -363,7 +454,7 @@ export default function LyricsAndToolsScreen({
       active = false;
       clearInterval(id);
     };
-  }, [tab]);
+  }, [activeCategory]);
 
   const activeLyricIdx = useMemo(() => {
     let idx = -1;
@@ -461,7 +552,11 @@ export default function LyricsAndToolsScreen({
         <Pressable
           onPress={() => {
             hapticTap();
-            router.push('/');
+            if (activeCategory !== null) {
+              setActiveCategory(null);
+            } else {
+              router.push('/');
+            }
           }}
           style={[
             styles.backCircle,
@@ -473,13 +568,7 @@ export default function LyricsAndToolsScreen({
 
         <View style={{ flex: 1 }}>
           <Text style={[styles.pageTitle, { color: theme.text, fontFamily: theme.fontFamily }]}>
-            {tab === 'settings'
-              ? 'Settings'
-              : tab === 'overview'
-              ? 'Listening Stats'
-              : tab === 'lyrics'
-              ? 'Synced Lyrics'
-              : 'Speed & Loop'}
+            {activeCategory ? CATEGORY_TITLES[activeCategory] : 'Settings & Tools'}
           </Text>
         </View>
 
@@ -495,50 +584,6 @@ export default function LyricsAndToolsScreen({
         </View>
       </View>
 
-      {/* SEGMENTED TAB BAR */}
-      <View style={styles.tabWrap}>
-        <LiquidGlassSurface radius={20} contentStyle={styles.tabRow}>
-          {(
-            [
-              { id: 'settings', label: 'Settings', Icon: Settings },
-              { id: 'overview', label: 'Stats', Icon: TrendingUp },
-              { id: 'lyrics', label: 'Lyrics', Icon: MessageSquareQuote },
-              { id: 'speed', label: 'Speed', Icon: Gauge },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = tab === id;
-            return (
-              <Pressable
-                key={id}
-                onPress={() => {
-                  hapticSnap();
-                  setTab(id);
-                }}
-                style={[
-                  styles.tabBtn,
-                  active && { backgroundColor: theme.pillActiveBg },
-                ]}
-              >
-                <Icon
-                  size={14}
-                  color={active ? theme.pillActiveText : theme.textMuted}
-                  strokeWidth={2.2}
-                />
-                <Text
-                  style={{
-                    color: active ? theme.pillActiveText : theme.textMuted,
-                    fontWeight: active ? '800' : '600',
-                    fontSize: 11.5,
-                  }}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </LiquidGlassSurface>
-      </View>
-
       {statusMsg && (
         <View
           style={[
@@ -551,11 +596,41 @@ export default function LyricsAndToolsScreen({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 1: FULL SETTINGS                                               */}
+      {/* CATEGORY HUB (ROOT)                                                */}
       {/* ================================================================== */}
-      {tab === 'settings' && (
+      {activeCategory === null && (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {/* SECTION 1: APPEARANCE & THEMES */}
+          {CATEGORIES.map(({ id, title, subtitle, Icon }) => (
+            <Pressable
+              key={id}
+              onPress={() => {
+                hapticTap();
+                setActiveCategory(id);
+              }}
+            >
+              <LiquidGlassSurface radius={20} contentStyle={styles.hubRow}>
+                <View style={[styles.hubIconBadge, { backgroundColor: `${theme.accent}1E` }]}>
+                  <Icon size={18} color={theme.accent} strokeWidth={2.2} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>{title}</Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>{subtitle}</Text>
+                </View>
+                {id === 'updates' && updateInfo?.hasUpdate ? (
+                  <View style={[styles.updateDot, { backgroundColor: theme.accent }]} />
+                ) : null}
+                <ChevronRight size={18} color={theme.textMuted} />
+              </LiquidGlassSurface>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+
+      {/* ================================================================== */}
+      {/* CATEGORY 1: APPEARANCE & GLASS                                     */}
+      {/* ================================================================== */}
+      {activeCategory === 'appearance' && (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={[styles.groupLabel, { color: theme.textMuted }]}>APPEARANCE & THEMES</Text>
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             {/* Dark / Light Mode Segmented Control */}
@@ -637,10 +712,12 @@ export default function LyricsAndToolsScreen({
                         style={[styles.swatchDot, { backgroundColor: preview.accentSecondary }]}
                       />
                       {active && (
-                        <View
-                          style={[styles.swatchCheck, { backgroundColor: preview.accent }]}
-                        >
-                          <Check size={10} color={preview.isLight ? '#FFF' : '#090B0E'} strokeWidth={3} />
+                        <View style={[styles.swatchCheck, { backgroundColor: preview.accent }]}>
+                          <Check
+                            size={10}
+                            color={preview.isLight ? '#FFF' : '#090B0E'}
+                            strokeWidth={3}
+                          />
                         </View>
                       )}
                     </View>
@@ -661,7 +738,6 @@ export default function LyricsAndToolsScreen({
             </View>
           </LiquidGlassSurface>
 
-          {/* SECTION 2: LIQUID GLASS & PERFORMANCE */}
           <Text style={[styles.groupLabel, { color: theme.textMuted }]}>
             LIQUID GLASS & PERFORMANCE
           </Text>
@@ -760,8 +836,23 @@ export default function LyricsAndToolsScreen({
               </>
             )}
           </LiquidGlassSurface>
+        </ScrollView>
+      )}
 
-          {/* SECTION 3: AUDIO ENGINE & OUTPUT */}
+      {/* ================================================================== */}
+      {/* CATEGORY 2: HOME SCREEN CUSTOMIZER                                 */}
+      {/* ================================================================== */}
+      {activeCategory === 'home' && (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <HomeScreenCustomizerCard theme={theme} />
+        </ScrollView>
+      )}
+
+      {/* ================================================================== */}
+      {/* CATEGORY 3: AUDIO ENGINE & PLAYBACK                                */}
+      {/* ================================================================== */}
+      {activeCategory === 'audio' && (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={[styles.groupLabel, { color: theme.textMuted }]}>
             AUDIO ENGINE & OUTPUT
           </Text>
@@ -910,7 +1001,6 @@ export default function LyricsAndToolsScreen({
             </View>
           </LiquidGlassSurface>
 
-          {/* SECTION 4: PLAYBACK & CROSSFADE */}
           <Text style={[styles.groupLabel, { color: theme.textMuted }]}>
             PLAYBACK & CROSSFADE
           </Text>
@@ -1040,101 +1130,15 @@ export default function LyricsAndToolsScreen({
               </View>
             </View>
           </LiquidGlassSurface>
+        </ScrollView>
+      )}
 
-          {/* SECTION 5: APP UPDATES, ONBOARDING & TOOLS */}
-          <Text style={[styles.groupLabel, { color: theme.textMuted }]}>
-            UPDATES, SETUP & DATA
-          </Text>
-          <LiquidGlassSurface radius={22} contentStyle={styles.card}>
-            {/* Update Checker */}
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>
-                  {updateInfo?.hasUpdate
-                    ? `Update Available (v${updateInfo.latestVersion})`
-                    : `Lokdin v${getCurrentAppVersion()}`}
-                </Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {updateInfo?.hasUpdate
-                    ? updateInfo.releaseName
-                    : 'Checks GitHub Releases for new APK builds'}
-                </Text>
-              </View>
-              {updateInfo?.hasUpdate ? (
-                <Pressable
-                  onPress={() => {
-                    hapticMedium();
-                    openUpdateDownload(updateInfo.downloadUrl);
-                  }}
-                  style={[styles.actionBtn, { backgroundColor: theme.accent }]}
-                >
-                  <Download size={13} color={accentBtnText} />
-                  <Text style={{ color: accentBtnText, fontWeight: '800', fontSize: 11.5 }}>
-                    Download
-                  </Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  onPress={() => {
-                    hapticTap();
-                    runUpdateCheck();
-                  }}
-                  style={[
-                    styles.pill,
-                    { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
-                  ]}
-                >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                    <RefreshCw
-                      size={12}
-                      color={theme.text}
-                      style={{ opacity: checkingUpdate ? 0.4 : 1 }}
-                    />
-                    <Text style={{ color: theme.text, fontWeight: '700', fontSize: 11 }}>
-                      Check
-                    </Text>
-                  </View>
-                </Pressable>
-              )}
-            </View>
-
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>All Files Access (.lrc Lyrics)</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>Required on Android 11+ to auto-scan sidecar .lrc files</Text>
-              </View>
-              <Pressable onPress={async () => { hapticMedium(); await audioEngine.requestAllFilesAccess?.(); }} style={[styles.pill, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
-                <Text style={{ color: accentBtnText, fontWeight: '800', fontSize: 11 }}>Grant</Text>
-              </Pressable>
-            </View>
-
-            {/* Setup Wizard */}
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Setup Wizard</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  Re-run theme, folder scan & audio engine onboarding
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => {
-                  hapticTap();
-                  setShowOnboarding(true);
-                }}
-                style={[
-                  styles.pill,
-                  { backgroundColor: activePillBg, borderColor: activePillBg },
-                ]}
-              >
-                <Text style={{ color: activePillText, fontWeight: '800', fontSize: 11 }}>
-                  Open
-                </Text>
-              </Pressable>
-            </View>
-          </LiquidGlassSurface>
-
-          {/* Edit Current Song Info */}
-          {currentTrack && (
+      {/* ================================================================== */}
+      {/* CATEGORY 4: LIBRARY, TAGS, RADIO & BACKUP                          */}
+      {/* ================================================================== */}
+      {activeCategory === 'library' && (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          {currentTrack ? (
             <LiquidGlassSurface radius={22} contentStyle={styles.card}>
               <View style={styles.titleWithIcon}>
                 <Sliders size={15} color={theme.accent} />
@@ -1154,7 +1158,11 @@ export default function LyricsAndToolsScreen({
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.input,
-                  { backgroundColor: theme.surfaceAlt, borderColor: theme.border, color: theme.text },
+                  {
+                    backgroundColor: theme.surfaceAlt,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
                 ]}
               />
               <TextInput
@@ -1164,7 +1172,11 @@ export default function LyricsAndToolsScreen({
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.input,
-                  { backgroundColor: theme.surfaceAlt, borderColor: theme.border, color: theme.text },
+                  {
+                    backgroundColor: theme.surfaceAlt,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  },
                 ]}
               />
               <View style={styles.rowGap}>
@@ -1224,9 +1236,18 @@ export default function LyricsAndToolsScreen({
                 </Text>
               </Pressable>
             </LiquidGlassSurface>
+          ) : (
+            <LiquidGlassSurface radius={22} contentStyle={styles.card}>
+              <View style={styles.titleWithIcon}>
+                <Sliders size={15} color={theme.accent} />
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Edit Song Info</Text>
+              </View>
+              <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                Play a track first to inspect or edit its embedded metadata tags.
+              </Text>
+            </LiquidGlassSurface>
           )}
 
-          {/* Internet Radio & Backup */}
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <View style={styles.titleWithIcon}>
               <Radio size={15} color={theme.accent} />
@@ -1312,9 +1333,119 @@ export default function LyricsAndToolsScreen({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 2: LISTENING STATS & AUTO-VOLUME                               */}
+      {/* CATEGORY 5: UPDATES, PERMISSIONS & SETUP                           */}
       {/* ================================================================== */}
-      {tab === 'overview' && (
+      {activeCategory === 'updates' && (
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <Text style={[styles.groupLabel, { color: theme.textMuted }]}>
+            UPDATES, SETUP & PERMISSIONS
+          </Text>
+          <LiquidGlassSurface radius={22} contentStyle={styles.card}>
+            {/* Update Checker */}
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>
+                  {updateInfo?.hasUpdate
+                    ? `Update Available (v${updateInfo.latestVersion})`
+                    : `Lokdin v${getCurrentAppVersion()}`}
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                  {updateInfo?.hasUpdate
+                    ? updateInfo.releaseName
+                    : 'Checks GitHub Releases for new APK builds'}
+                </Text>
+              </View>
+              {updateInfo?.hasUpdate ? (
+                <Pressable
+                  onPress={() => {
+                    hapticMedium();
+                    openUpdateDownload(updateInfo.downloadUrl);
+                  }}
+                  style={[styles.actionBtn, { backgroundColor: theme.accent }]}
+                >
+                  <Download size={13} color={accentBtnText} />
+                  <Text style={{ color: accentBtnText, fontWeight: '800', fontSize: 11.5 }}>
+                    Download
+                  </Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    hapticTap();
+                    runUpdateCheck();
+                  }}
+                  style={[
+                    styles.pill,
+                    { backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <RefreshCw
+                      size={12}
+                      color={theme.text}
+                      style={{ opacity: checkingUpdate ? 0.4 : 1 }}
+                    />
+                    <Text style={{ color: theme.text, fontWeight: '700', fontSize: 11 }}>
+                      Check
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+            </View>
+
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>
+                  All Files Access (.lrc Lyrics)
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                  Required on Android 11+ to auto-scan sidecar .lrc files
+                </Text>
+              </View>
+              <Pressable
+                onPress={async () => {
+                  hapticMedium();
+                  await audioEngine.requestAllFilesAccess?.();
+                }}
+                style={[styles.pill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+              >
+                <Text style={{ color: accentBtnText, fontWeight: '800', fontSize: 11 }}>
+                  Grant
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* Setup Wizard */}
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>Setup Wizard</Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                  Re-run theme, folder scan & audio engine onboarding
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  hapticTap();
+                  setShowOnboarding(true);
+                }}
+                style={[
+                  styles.pill,
+                  { backgroundColor: activePillBg, borderColor: activePillBg },
+                ]}
+              >
+                <Text style={{ color: activePillText, fontWeight: '800', fontSize: 11 }}>
+                  Open
+                </Text>
+              </Pressable>
+            </View>
+          </LiquidGlassSurface>
+        </ScrollView>
+      )}
+
+      {/* ================================================================== */}
+      {/* CATEGORY 6: LISTENING STATS & AUTO-VOLUME                          */}
+      {/* ================================================================== */}
+      {activeCategory === 'overview' && (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <View style={styles.bentoRow}>
             <LiquidGlassSurface radius={22} style={{ flex: 1 }} contentStyle={styles.bentoTile}>
@@ -1480,7 +1611,12 @@ export default function LyricsAndToolsScreen({
             <View style={[styles.receiptBox, { backgroundColor: theme.surfaceAlt }]}>
               <Text
                 selectable
-                style={{ color: theme.text, fontFamily: 'monospace', fontSize: 10.5, lineHeight: 15 }}
+                style={{
+                  color: theme.text,
+                  fontFamily: 'monospace',
+                  fontSize: 10.5,
+                  lineHeight: 15,
+                }}
               >
                 {receiptText}
               </Text>
@@ -1490,9 +1626,9 @@ export default function LyricsAndToolsScreen({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 3: LYRICS                                                      */}
+      {/* CATEGORY 7: SYNCED LYRICS                                          */}
       {/* ================================================================== */}
-      {tab === 'lyrics' && (
+      {activeCategory === 'lyrics' && (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <View style={styles.rowBetween}>
@@ -1573,9 +1709,9 @@ export default function LyricsAndToolsScreen({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 4: SPEED, A-B LOOP & BPM                                       */}
+      {/* CATEGORY 8: SPEED, A-B LOOP & BPM                                  */}
       {/* ================================================================== */}
-      {tab === 'speed' && (
+      {activeCategory === 'speed' && (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <LiquidGlassSurface radius={22} contentStyle={styles.card}>
             <View style={styles.rowBetween}>
@@ -1691,7 +1827,8 @@ export default function LyricsAndToolsScreen({
                 ]}
               >
                 <Text style={{ color: theme.text, fontWeight: '700', fontSize: 11 }}>
-                  Start ({currentTrim?.introSkipMs ? formatDurationMs(currentTrim.introSkipMs) : '0:00'})
+                  Start (
+                  {currentTrim?.introSkipMs ? formatDurationMs(currentTrim.introSkipMs) : '0:00'})
                 </Text>
               </Pressable>
               <Pressable
@@ -1747,10 +1884,7 @@ export default function LyricsAndToolsScreen({
         </ScrollView>
       )}
 
-      <OnboardingModal
-        visible={showOnboarding}
-        onComplete={() => setShowOnboarding(false)}
-      />
+      <OnboardingModal visible={showOnboarding} onComplete={() => setShowOnboarding(false)} />
     </View>
   );
 }
@@ -1778,16 +1912,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
-  tabWrap: { marginBottom: 12 },
-  tabRow: { flexDirection: 'row', padding: 4, gap: 4 },
-  tabBtn: {
-    flex: 1,
+  hubRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 13,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  hubIconBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    paddingVertical: 9,
-    borderRadius: 16,
+  },
+  updateDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   banner: {
     borderWidth: 1,
@@ -1809,7 +1951,12 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 13.5, fontWeight: '700' },
   rowSub: { fontSize: 11.5, marginTop: 2 },
   titleWithIcon: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  rowBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
   rowGap: { flexDirection: 'row', gap: 6, alignItems: 'center' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   modeSwitchTrack: {
@@ -1867,16 +2014,40 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     alignSelf: 'flex-start',
   },
-  input: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9, fontSize: 12.5 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 12.5,
+  },
   bentoRow: { flexDirection: 'row', gap: 12 },
   bentoTile: { padding: 14, gap: 10 },
   bentoLabel: { fontSize: 12, fontWeight: '700', lineHeight: 16 },
   bentoBigNum: { fontSize: 28, fontWeight: '900', letterSpacing: -0.5 },
   ringCenter: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
-  darkBadgeCircle: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  darkBadgeCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   ruleBox: { borderRadius: 16, padding: 12, gap: 8 },
-  heatmapRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', height: 96, gap: 8 },
-  heatmapCol: { flex: 1, alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' },
+  heatmapRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    height: 96,
+    gap: 8,
+  },
+  heatmapCol: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 4,
+    height: '100%',
+    justifyContent: 'flex-end',
+  },
   heatmapTrack: { width: '100%', flex: 1, borderRadius: 8, justifyContent: 'flex-end', overflow: 'hidden' },
   heatmapBar: { width: '100%', borderRadius: 8 },
   receiptBox: { borderRadius: 14, padding: 12 },

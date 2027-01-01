@@ -46,6 +46,7 @@ import {
   View,
 } from 'react-native';
 import { audioEngine } from '../audio/engine';
+import { loadCachedLibrary } from "../audio/libraryCache";
 import type { MusicFolder, ScannedTrack } from '../audio/engineContract';
 import { formatDurationMs, splitMultiValueTag } from '../audio/libraryUtils';
 import { MOCK_TRACKS } from '../audio/mockLibrary';
@@ -204,7 +205,7 @@ export default function LibraryScreen({ onTrackSelected }: LibraryScreenProps) {
   );
 
   useEffect(() => {
-    if (allTracks.length === 0) runScan([]);
+    if (allTracks.length === 0) { loadCachedLibrary().then((c) => { if (!c || c.length === 0) runScan([]); else setAllTracks(c); }); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

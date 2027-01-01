@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import type { AutoEqPreset } from '../audio/autoEq';
 import { audioEngine } from '../audio/engine';
+import { loadCachedLibrary, saveCachedLibrary } from "../audio/libraryCache";
 import type {
   EqBand,
   FullDspState,
@@ -146,7 +147,20 @@ export function LokdinAppProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const { colorMode } = useAppearance();
   const [themeId, setThemeId] = useState<ThemeId>('vinyl');
-  const [allTracks, setAllTracks] = useState<ScannedTrack[]>([]);
+  const [allTracks, setAllTracksState] = useState<ScannedTrack[]>([]);
+  const setAllTracks = useCallback((tracks: ScannedTrack[]) => {
+    setAllTracksState(tracks);
+    if (tracks.length > 0) saveCachedLibrary(tracks).catch(() => {});
+  }, []);
+  useEffect(() => {
+    let active = true;
+    loadCachedLibrary().then((cached) => {
+      if (active && cached && cached.length > 0) {
+        setAllTracksState((prev) => (prev.length > 0 ? prev : cached));
+      }
+    });
+    return () => { active = false; };
+  }, []);
   const [currentTrack, setCurrentTrack] = useState<ScannedTrack | null>(null);
   const [queue, setQueueState] = useState<ScannedTrack[]>([]);
   const [queueHistory, setQueueHistory] = useState<ScannedTrack[][]>([]);
