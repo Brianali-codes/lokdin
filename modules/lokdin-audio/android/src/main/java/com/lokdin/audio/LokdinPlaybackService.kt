@@ -14,11 +14,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink.AudioProcessorChain
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -339,6 +342,22 @@ class LokdinPlaybackService : MediaLibraryService() {
             return uri
         }
 
+        private class LokdinAudioProcessorChain(
+            private val sinkProcessor: LokdinOboeAudioProcessor
+        ) : AudioProcessorChain {
+            private val sonic = SonicAudioProcessor()
+            private val chain: Array<AudioProcessor> = arrayOf(sonic, sinkProcessor)
+            override fun getAudioProcessors(): Array<AudioProcessor> = chain
+            override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
+                sonic.setSpeed(playbackParameters.speed)
+                sonic.setPitch(playbackParameters.pitch)
+                return playbackParameters
+            }
+            override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
+            override fun getMediaDuration(playoutDuration: Long): Long = sonic.getMediaDuration(playoutDuration)
+            override fun getSkippedOutputFrameCount(): Long = 0L
+        }
+
         private fun getOrCreateCrossfadePlayer(context: Context): ExoPlayer {
             crossfadeOutPlayer?.let { return it }
             val rf = object : DefaultRenderersFactory(context) {
@@ -348,7 +367,7 @@ class LokdinPlaybackService : MediaLibraryService() {
                     enableAudioTrackPlaybackParams: Boolean
                 ): AudioSink {
                     return DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(arrayOf(crossfadeProcessor))
+                        .setAudioProcessorChain(LokdinAudioProcessorChain(crossfadeProcessor))
                         .build()
                 }
             }
@@ -406,7 +425,7 @@ class LokdinPlaybackService : MediaLibraryService() {
                     enableAudioTrackPlaybackParams: Boolean
                 ): AudioSink {
                     return DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(arrayOf(oboeProcessor))
+                        .setAudioProcessorChain(LokdinAudioProcessorChain(oboeProcessor))
                         .build()
                 }
             }

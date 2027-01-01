@@ -2,25 +2,25 @@
 import { RotateCcw, Sparkles, X } from 'lucide-react-native';
 import { memo, useState } from 'react';
 import {
-    Modal,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Switch,
-    Text,
-    View,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
 } from 'react-native';
 import { useLokdinApp } from '../context/LokdinAppContext';
 import {
-    type ArtworkRadius,
-    type ArtworkShadow,
-    type ArtworkStyle,
-    type BackdropStyle,
-    type ScrubberStyle,
-    usePlayerStyle,
-    type VinylFinish,
-    type VisualizerColorMode,
-    type VisualizerMode,
+  type ArtworkRadius,
+  type ArtworkShadow,
+  type ArtworkStyle,
+  type BackdropStyle,
+  type ScrubberStyle,
+  usePlayerStyle,
+  type VinylFinish,
+  type VisualizerColorMode,
+  type VisualizerMode,
 } from '../theme/playerStyleStore';
 import { hapticMedium, hapticSnap, hapticTap } from '../utils/haptics';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
@@ -38,6 +38,8 @@ const ARTWORK_STYLES: { id: ArtworkStyle; label: string }[] = [
   { id: 'framed', label: 'Framed' },
   { id: 'vinyl', label: 'Vinyl' },
   { id: 'cd', label: 'CD Disc' },
+  { id: 'jewel', label: 'Jewel Case' },
+  { id: 'cassette', label: 'Cassette' },
   { id: 'orb', label: 'Pulse Orb' },
 ];
 
@@ -56,12 +58,19 @@ const SHADOW_OPTS: { id: ArtworkShadow; label: string }[] = [
 const VINYL_FINISHES: { id: VinylFinish; label: string }[] = [
   { id: 'classic', label: 'Obsidian' },
   { id: 'smoke', label: 'Smoked' },
+  { id: 'frosted', label: 'Frosted' },
+  { id: 'holographic', label: 'Holographic' },
+  { id: 'splatter', label: 'Splatter' },
   { id: 'gold', label: 'Gold' },
   { id: 'accent', label: 'Accent' },
 ];
 
 const VIZ_MODES: { id: VisualizerMode; label: string }[] = [
   { id: 'off', label: 'Off' },
+  { id: 'ribbon', label: 'Ribbon' },
+  { id: 'aurora', label: 'Aurora' },
+  { id: 'starburst', label: 'Starburst' },
+  { id: 'vu', label: 'Analog VU' },
   { id: 'bars', label: 'Bars' },
   { id: 'mirror', label: 'Mirror' },
   { id: 'wave', label: 'Wave' },
@@ -75,9 +84,15 @@ const VIZ_COLORS: { id: VisualizerColorMode; label: string }[] = [
   { id: 'spectrum', label: 'Spectrum' },
 ];
 
+const OVERLAY_OPACITIES = [
+  { label: 'Subtle', value: 0.26 },
+  { label: 'Balanced', value: 0.42 },
+  { label: 'Vivid', value: 0.65 },
+];
+
 const SENSITIVITY_STEPS = [
   { label: 'Calm', value: 0.75 },
-  { label: 'Balanced', value: 1.15 },
+  { label: 'Balanced', value: 1.2 },
   { label: 'Punchy', value: 1.55 },
   { label: 'Max', value: 1.95 },
 ];
@@ -149,7 +164,6 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
 
         <LiquidGlassSurface radius={28} intensity={82} contentStyle={styles.sheet}>
-          {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <Sparkles size={17} color={theme.accent} />
@@ -185,7 +199,6 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
             </View>
           </View>
 
-          {/* 3-Tab Switcher */}
           <View
             style={[
               styles.tabBar,
@@ -227,11 +240,10 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
           </View>
 
           <ScrollView
-            style={{ maxHeight: 330 }}
+            style={{ maxHeight: 350 }}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.body}
           >
-            {/* TAB 1: ARTWORK STAGE */}
             {tab === 'stage' && (
               <>
                 <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
@@ -338,9 +350,67 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
               </>
             )}
 
-            {/* TAB 2: AUDIO-SYNCED VISUALIZER */}
             {tab === 'visualizer' && (
               <>
+                <View style={styles.switchRow}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={[styles.rowTitle, { color: theme.text }]}>
+                      Full-Screen Transparent Overlay
+                    </Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Floats the live visualizer across the entire player
+                    </Text>
+                  </View>
+                  <Switch
+                    value={playerStyle.visualizerFullscreen}
+                    onValueChange={(visualizerFullscreen) => {
+                      hapticSnap();
+                      updatePlayerStyle({ visualizerFullscreen });
+                    }}
+                    trackColor={{ true: theme.accent, false: theme.knobTrack }}
+                  />
+                </View>
+
+                {playerStyle.visualizerFullscreen && (
+                  <>
+                    <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                      OVERLAY TRANSPARENCY
+                    </Text>
+                    <View style={styles.chipWrap}>
+                      {OVERLAY_OPACITIES.map((opt) => {
+                        const selected =
+                          Math.abs(playerStyle.visualizerOpacity - opt.value) < 0.08;
+                        return (
+                          <SpringPressable
+                            key={opt.label}
+                            scaleTo={0.94}
+                            onPress={() => {
+                              hapticSnap();
+                              updatePlayerStyle({ visualizerOpacity: opt.value });
+                            }}
+                            style={[
+                              styles.chip,
+                              {
+                                backgroundColor: selected ? activePillBg : theme.surfaceAlt,
+                                borderColor: selected ? activePillBg : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.chipText,
+                                { color: selected ? activePillText : theme.text },
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </SpringPressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
                   VISUALIZER MODE
                 </Text>
@@ -407,7 +477,6 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
               </>
             )}
 
-            {/* TAB 3: ATMOSPHERE, BACKDROP & SCRUBBER */}
             {tab === 'atmosphere' && (
               <>
                 <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
@@ -444,7 +513,7 @@ export const PlayerStyleSheetModal = memo(function PlayerStyleSheetModal({
                       Adaptive Album Accent
                     </Text>
                     <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                      Tints scrubber, visualizer & glow to match each album
+                      Automatically shifts player highlights to match the track
                     </Text>
                   </View>
                   <Switch

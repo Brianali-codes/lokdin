@@ -47,6 +47,7 @@ import { MOTION, SpringPressable } from '../components/MotionPrimitives';
 import { ONBOARDING_FLAG_FILE, OnboardingModal } from '../components/OnboardingModal';
 import { PlayingEqBadge } from '../components/PlayingEqBadge';
 import { SwipeableTrackRow } from '../components/SwipeableTrackRow';
+import { GeometricTrackArtwork } from '../components/GeometricTrackArtwork';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { useGlassScroll } from '../context/GlassScrollContext';
 import { useLokdinApp } from '../context/LokdinAppContext';
@@ -587,13 +588,7 @@ export default function LokdinHomeScreen() {
                 }}
                 style={styles.portraitCard}
               >
-                <TrackArtwork
-                  uri={track.uri}
-                  artworkUri={track.artworkUri}
-                  size={HERO_CARD_W}
-                  borderRadius={24}
-                  theme={theme}
-                />
+                <GeometricTrackArtwork uri={track.uri} artworkUri={track.artworkUri} size={HERO_CARD_W} shapeIndex={idx} theme={theme} />
                 <LinearGradient
                   pointerEvents="none"
                   colors={['transparent', 'rgba(6,8,10,0.42)', 'rgba(6,8,10,0.92)']}

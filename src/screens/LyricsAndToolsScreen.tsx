@@ -263,7 +263,7 @@ export default function LyricsAndToolsScreen({
       const raw = data.syncedLyrics || data.plainLyrics || '';
       if (raw) {
         setRawLyricsText(raw);
-        setLyrics(parseLrc(raw));
+        setLyrics(parseLrc(raw)); if(currentTrack){const sid=(currentTrack.id||currentTrack.title).replace(/[^a-zA-Z0-9_-]/g,"_");audioEngine.writeAppFile("lrc_"+sid+".lrc",raw).catch(()=>{});}
         setLyricSource('online');
       }
     } catch {

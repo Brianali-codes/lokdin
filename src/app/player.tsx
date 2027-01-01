@@ -67,6 +67,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { audioEngine } from '../audio/engine';
+import { fetchAndCacheLyrics, loadOfflineLyrics } from "../audio/lyricsHelper";
 import type {
   AudioInfoSnapshot,
   BluetoothCodecInfo,
@@ -104,6 +105,8 @@ const STAGE_NAMES: Record<ArtworkStyle, string> = {
   vinyl: 'Vinyl Turntable',
   cd: 'Spinning CD',
   orb: 'Pulse Orb',
+  cassette: 'Cassette',
+  jewel: 'Jewel Case',
 };
 
 const backdropArtCache = new Map<string, string | null>();
@@ -556,22 +559,7 @@ export default function LokdinPlayerScreen() {
     audioEngine.getBluetoothCodecInfo().then(setBtCodec).catch(() => {});
   }, [showAudioInfoModal, showQuickDsp]);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      if (!currentTrack?.path) {
-        setInlineLyrics([]);
-        return;
-      }
-      const raw =
-        (await audioEngine.getSidecarLyrics(currentTrack.path)) ||
-        (await audioEngine.readAppFile('lrc_' + currentTrack.id + '.lrc'));
-      if (active) setInlineLyrics(raw ? parseLrc(raw) : []);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [currentTrack?.id, currentTrack?.path]);
+  useEffect(() => { let active = true; if (!currentTrack) { setInlineLyrics([]); return; } loadOfflineLyrics(currentTrack).then((res) => { if (active) setInlineLyrics(res ? res.lines : []); }); return () => { active = false; }; }, [currentTrack?.id, viewMode, isFocused]);
 
   const activeLyricIdx = useMemo(() => {
     let idx = -1;
@@ -794,7 +782,7 @@ export default function LokdinPlayerScreen() {
 
   const showLinearVisualizer =
     isFocused && viewMode === 'player' &&
-    playerStyle.visualizerMode !== 'off' &&
+    !playerStyle.visualizerFullscreen && playerStyle.visualizerMode !== 'off' &&
     playerStyle.visualizerMode !== 'ring';
 
   return (
@@ -1092,7 +1080,7 @@ export default function LokdinPlayerScreen() {
             lyricsGlow={playerStyle.lyricsGlow}
             track={currentTrack}
             onSeekTo={(ms) => audioEngine.seekTo(ms)}
-            onFindLyrics={() => router.push('/lyrics')}
+            onFindLyrics={async () => { const res = await fetchAndCacheLyrics(currentTrack); if (res) setInlineLyrics(res.lines); }}
           />
         )}
 

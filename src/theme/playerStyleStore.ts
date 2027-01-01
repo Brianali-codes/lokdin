@@ -4,12 +4,36 @@ import { audioEngine } from '../audio/engine';
 
 const PLAYER_STYLE_FILE = 'lokdin_player_style_v1.json';
 
-export type ArtworkStyle = 'dissolve' | 'framed' | 'vinyl' | 'cd' | 'orb';
+export type ArtworkStyle =
+  | 'dissolve'
+  | 'framed'
+  | 'vinyl'
+  | 'cd'
+  | 'orb'
+  | 'cassette'
+  | 'jewel';
 export type ArtworkRadius = 'sharp' | 'rounded' | 'soft';
 export type ArtworkShadow = 'none' | 'soft' | 'aura';
-export type VinylFinish = 'classic' | 'smoke' | 'gold' | 'accent';
+export type VinylFinish =
+  | 'classic'
+  | 'smoke'
+  | 'gold'
+  | 'accent'
+  | 'frosted'
+  | 'holographic'
+  | 'splatter';
 export type BackdropStyle = 'blur' | 'vignette' | 'aura' | 'minimal';
-export type VisualizerMode = 'off' | 'bars' | 'mirror' | 'wave' | 'ring' | 'dots';
+export type VisualizerMode =
+  | 'off'
+  | 'bars'
+  | 'mirror'
+  | 'wave'
+  | 'ring'
+  | 'dots'
+  | 'ribbon'
+  | 'aurora'
+  | 'starburst'
+  | 'vu';
 export type VisualizerColorMode = 'accent' | 'mono' | 'spectrum';
 export type ScrubberStyle = 'waveform' | 'bar' | 'minimal';
 
@@ -22,8 +46,10 @@ export interface PlayerStyleSettings {
   vinylFinish: VinylFinish;
   backdropStyle: BackdropStyle;
   visualizerMode: VisualizerMode;
-  visualizerSensitivity: number; // 0.6 to 2.0
+  visualizerSensitivity: number;
   visualizerColorMode: VisualizerColorMode;
+  visualizerFullscreen: boolean;
+  visualizerOpacity: number;
   scrubberStyle: ScrubberStyle;
   lyricsGlow: boolean;
   adaptiveAccent: boolean;
@@ -37,9 +63,11 @@ export const DEFAULT_PLAYER_STYLE: PlayerStyleSettings = {
   showReflection: true,
   vinylFinish: 'classic',
   backdropStyle: 'blur',
-  visualizerMode: 'bars',
-  visualizerSensitivity: 1.15,
-  visualizerColorMode: 'accent',
+  visualizerMode: 'ribbon',
+  visualizerSensitivity: 1.2,
+  visualizerColorMode: 'spectrum',
+  visualizerFullscreen: true,
+  visualizerOpacity: 0.42,
   scrubberStyle: 'waveform',
   lyricsGlow: true,
   adaptiveAccent: true,
